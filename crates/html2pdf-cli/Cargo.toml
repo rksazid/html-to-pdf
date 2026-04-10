@@ -1,0 +1,8 @@
+[package]
+edition.workspace = true
+license.workspace = true
+name = "html2pdf-cli"
+version.workspace = true
+
+[dependencies]
+html2pdf-core.workspace = true

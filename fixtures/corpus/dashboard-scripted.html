@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <title>Dashboard</title>
+    <style>
+      main {
+        display: grid;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <canvas id="chart" width="640" height="320"></canvas>
+    </main>
+    <script>
+      const canvas = document.getElementById("chart");
+      const context = canvas.getContext("2d");
+      context.fillStyle = "#111111";
+      context.fillRect(0, 0, 640, 320);
+    </script>
+  </body>
+</html>

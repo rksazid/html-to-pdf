@@ -1,0 +1,28 @@
+{
+  "cases": [
+    {
+      "id": "invoice-static",
+      "path": "fixtures/corpus/invoice-static.html",
+      "expected_mode": "conditional",
+      "must_detect": ["external_css", "print_media"]
+    },
+    {
+      "id": "article-svg",
+      "path": "fixtures/corpus/article-svg.html",
+      "expected_mode": "ready",
+      "must_detect": ["svg"]
+    },
+    {
+      "id": "dashboard-scripted",
+      "path": "fixtures/corpus/dashboard-scripted.html",
+      "expected_mode": "blocked",
+      "must_detect": ["inline_script", "canvas"]
+    },
+    {
+      "id": "flex-wrap",
+      "path": "fixtures/corpus/flex-wrap.html",
+      "expected_mode": "ready",
+      "must_detect": ["flexbox"]
+    }
+  ]
+}

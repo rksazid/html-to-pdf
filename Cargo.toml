@@ -1,0 +1,15 @@
+[workspace]
+members = [
+  "crates/html2pdf",
+  "crates/html2pdf-cli",
+  "crates/html2pdf-core",
+]
+resolver = "2"
+
+[workspace.package]
+edition = "2021"
+license = "MIT OR Apache-2.0"
+version = "0.1.0"
+
+[workspace.dependencies]
+html2pdf-core = { path = "crates/html2pdf-core", version = "0.1.0" }
