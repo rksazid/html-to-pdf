@@ -36,6 +36,12 @@ The rendering contract starts with scoped HTML documents and expands only when a
 10. Paint list generation
 11. PDF emission
 
+## Regression snapshot contract
+
+Corpus-level inspect, paginate, and render signatures are versioned in `fixtures/corpus/regression-snapshots.json`.
+
+Use `docs/SNAPSHOT_WORKFLOW.md` to refresh snapshots intentionally and keep fixture coverage aligned with `fixtures/corpus/manifest.json`.
+
 ## Initial repository structure
 
 ### html2pdf-core

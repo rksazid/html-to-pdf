@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <title>Script-Injected Report</title>
+    <style>
+      body {
+        margin: 0;
+        font-family: "Helvetica Neue", Arial, sans-serif;
+      }
+
+      .generated {
+        border: 1px solid #cccccc;
+        padding: 8px;
+        margin-top: 12px;
+      }
+    </style>
+  </head>
+  <body>
+    <h1>Generated Report</h1>
+    <p>Static content above the script-injected section.</p>
+    <script>
+      document.write("<div class=\"generated\">" + "<p>Row 1: " + "Alpha" + "</p>" + "<p>Row 2: Beta</p>" + "</div>");
+    </script>
+  </body>
+</html>

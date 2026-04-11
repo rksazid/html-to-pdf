@@ -16,7 +16,7 @@ use crate::{
     analysis::{self, DocumentAnalysis},
     AssetKind, AssetPolicy, EngineConfig, FontFaceRule, FontSourceKind, IssueLevel, PlanningIssue,
     PreparedDocument, PreparedFont, PreparedImage, RenderError, RenderPlan, RenderRequest,
-    ResolvedAsset, Result, StylesheetInput, StylesheetOrigin,
+    ResolvedAsset, Result, ScriptExecutionResult, StylesheetInput, StylesheetOrigin,
 };
 
 pub fn prepare_document(
@@ -25,6 +25,7 @@ pub fn prepare_document(
     html: String,
     analysis: DocumentAnalysis,
     mut plan: RenderPlan,
+    script_result: ScriptExecutionResult,
 ) -> Result<PreparedDocument> {
     let base_url = parse_base_url(request.base_url.as_deref())?;
     let mut uses_remote_assets = analysis.uses_remote_assets;
@@ -100,6 +101,38 @@ pub fn prepare_document(
     crate::pipeline::reclassify_plan(request, config, &mut plan, uses_remote_assets);
     apply_font_outcome_to_plan(&mut plan, &font_outcome);
     crate::pipeline::recompute_execution_mode(&mut plan);
+
+    // Surface script execution results in the plan.
+    if script_result.scripts_found > 0 {
+        if script_result.timed_out {
+            plan.issues.push(PlanningIssue {
+                level: IssueLevel::Warning,
+                message: format!(
+                    "script execution timed out after processing {}/{} scripts",
+                    script_result.scripts_executed, script_result.scripts_found
+                ),
+            });
+        }
+        if script_result.scripts_skipped > 0 {
+            for skip in &script_result.skip_reasons {
+                plan.issues.push(PlanningIssue {
+                    level: IssueLevel::Info,
+                    message: format!(
+                        "script {} skipped: {}",
+                        skip.script_index, skip.reason
+                    ),
+                });
+            }
+        }
+    }
+
+    // Upgrade compatibility score now that external stylesheets are resolved.
+    let stylesheet_features: Vec<crate::FeatureKind> = plan
+        .detected_features
+        .iter()
+        .map(|f| f.kind)
+        .collect();
+    crate::pipeline::upgrade_compatibility_from_stylesheets(&mut plan, &stylesheet_features);
 
     Ok(PreparedDocument {
         html,

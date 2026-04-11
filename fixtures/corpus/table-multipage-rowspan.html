@@ -1,0 +1,177 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <title>Multi-Page Rowspan Report</title>
+    <style>
+      body {
+        margin: 0;
+        font-family: "Helvetica Neue", Arial, sans-serif;
+      }
+
+      table {
+        width: 100%;
+        border-collapse: collapse;
+      }
+
+      th, td {
+        font-size: 14px;
+        line-height: 20px;
+        border: 1px solid #999999;
+        padding: 2px 4px;
+      }
+
+      thead th {
+        background: #eeeeee;
+        font-weight: bold;
+      }
+
+      tfoot td {
+        background: #f5f5f5;
+        font-style: italic;
+      }
+    </style>
+  </head>
+  <body>
+    <h1>Quarterly Budget</h1>
+    <table>
+      <thead>
+        <tr>
+          <th>Division</th>
+          <th>Department</th>
+          <th>Q1</th>
+          <th>Q2</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td rowspan="3">Engineering</td>
+          <td>Backend</td>
+          <td>120</td>
+          <td>130</td>
+        </tr>
+        <tr>
+          <td>Frontend</td>
+          <td>95</td>
+          <td>100</td>
+        </tr>
+        <tr>
+          <td>DevOps</td>
+          <td>80</td>
+          <td>85</td>
+        </tr>
+        <tr>
+          <td rowspan="2" colspan="2">Marketing &amp; Sales</td>
+          <td>200</td>
+          <td>220</td>
+        </tr>
+        <tr>
+          <td>180</td>
+          <td>195</td>
+        </tr>
+        <tr>
+          <td>Finance</td>
+          <td>Accounting</td>
+          <td>60</td>
+          <td>65</td>
+        </tr>
+        <tr>
+          <td rowspan="4">Operations</td>
+          <td>Logistics</td>
+          <td>150</td>
+          <td>160</td>
+        </tr>
+        <tr>
+          <td>Facilities</td>
+          <td>90</td>
+          <td>95</td>
+        </tr>
+        <tr>
+          <td>Security</td>
+          <td>70</td>
+          <td>75</td>
+        </tr>
+        <tr>
+          <td>IT Support</td>
+          <td>55</td>
+          <td>60</td>
+        </tr>
+        <tr>
+          <td>HR</td>
+          <td>Recruiting</td>
+          <td>40</td>
+          <td>45</td>
+        </tr>
+        <tr>
+          <td rowspan="2">Legal</td>
+          <td>Compliance</td>
+          <td>85</td>
+          <td>90</td>
+        </tr>
+        <tr>
+          <td>Contracts</td>
+          <td>65</td>
+          <td>70</td>
+        </tr>
+        <tr>
+          <td>R&amp;D</td>
+          <td>Innovation Lab</td>
+          <td>110</td>
+          <td>115</td>
+        </tr>
+        <tr>
+          <td rowspan="3">Support</td>
+          <td>Tier 1</td>
+          <td>45</td>
+          <td>50</td>
+        </tr>
+        <tr>
+          <td>Tier 2</td>
+          <td>35</td>
+          <td>40</td>
+        </tr>
+        <tr>
+          <td>Tier 3</td>
+          <td>25</td>
+          <td>30</td>
+        </tr>
+        <tr>
+          <td>Executive</td>
+          <td>Office</td>
+          <td>300</td>
+          <td>310</td>
+        </tr>
+        <tr>
+          <td rowspan="2">Product</td>
+          <td>Design</td>
+          <td>75</td>
+          <td>80</td>
+        </tr>
+        <tr>
+          <td>Management</td>
+          <td>60</td>
+          <td>65</td>
+        </tr>
+        <tr>
+          <td>QA</td>
+          <td>Testing</td>
+          <td>50</td>
+          <td>55</td>
+        </tr>
+        <tr>
+          <td>Data</td>
+          <td>Analytics</td>
+          <td>85</td>
+          <td>90</td>
+        </tr>
+      </tbody>
+      <tfoot>
+        <tr>
+          <td colspan="2">Total</td>
+          <td>2210</td>
+          <td>2360</td>
+        </tr>
+      </tfoot>
+    </table>
+  </body>
+</html>

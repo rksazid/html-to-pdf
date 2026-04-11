@@ -51,8 +51,8 @@
 
 ## Phase 2
 
-- deepen embedded-font optimization with glyph-level subsetting
-- add controlled script execution with explicit limits
+- ~~deepen embedded-font optimization with glyph-level subsetting~~ (done)
+- ~~add controlled script execution with explicit limits~~ (done: execution timeout, string concatenation, innerHTML extraction, result tracking)
 - only then extend positioning beyond current static, relative, fixed, and absolute support
 
 ## Phase 3

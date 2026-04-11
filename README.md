@@ -32,6 +32,14 @@ This repository currently contains:
 - repeated table header rows on continuation pages for tables with `thead`, including reserved continuation-page space so repeated headers do not silently overflow later rows
 - repeated table footer rows on continuation pages for tables with `tfoot`, including reserved footer space so continued body rows do not overlap footer clones
 - basic box painting for `background`, `background-color`, borders, and text color in the PDF backend
+- table-aware pagination with rowspan group analysis, legal break-point detection, and reserved header/footer space on continuation pages
+- truthful fallback detection for complex overlapping rowspan/colspan span matrices
+- per-document compatibility scoring with two-stage evaluation (provisional at inspect, final at prepare), weighted support levels, and ranked risk reporting
+- fixture-class taxonomy for corpus cases (simple_print, tabular_report, flex_sheet, scripted_app)
+- render fingerprint coverage for all eligible corpus fixtures with explicit exclusion policy
+- glyph-level font-file subsetting that selectively keeps only used glyph IDs with remapping, composite glyph dependency resolution, and rebuilt glyf/loca/hmtx/cmap/maxp tables
+- controlled script execution with execution timeout, string concatenation in document.write, innerHTML assignment extraction, script result tracking, and skip-reason reporting
+- scoped CSS Grid layout for fixed/fr/auto track sizing, row-major auto-placement, explicit grid-column/grid-row positioning, column/row spanning, and gap support
 - a small corpus of example documents for compatibility work
 
 ## Workspace layout
@@ -40,6 +48,7 @@ This repository currently contains:
 - `crates/html2pdf`: public library facade
 - `crates/html2pdf-cli`: command-line interface
 - `docs`: architecture, roadmap, compatibility contract
+- `docs/SNAPSHOT_WORKFLOW.md`: how to refresh inspect/paginate/render corpus snapshots safely
 - `fixtures/corpus`: seed corpus for regression and capability planning
 
 ## Recommended build order
@@ -49,9 +58,6 @@ This repository currently contains:
 3. Add layout features incrementally.
 4. Add controlled scripting only after pagination and painting are stable.
 
-## Immediate next targets
+## Snapshot maintenance
 
-1. Deepen embedded-font optimization further with glyph-level subsetting.
-2. Add controlled scripting only after layout, pagination, and painting behavior are stable enough to preserve the compatibility contract.
-3. Extend positioning behavior further only when stacking and containing-block semantics can be modeled honestly.
-4. Broaden table behavior again only when more complex span-fragment continuity can be modeled honestly.
+Use [`docs/SNAPSHOT_WORKFLOW.md`](docs/SNAPSHOT_WORKFLOW.md) when fixture behavior changes intentionally and regression snapshots need to be updated.

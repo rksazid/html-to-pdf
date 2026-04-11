@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <title>Complex Span Matrix</title>
+    <style>
+      body {
+        margin: 0;
+        font-family: "Helvetica Neue", Arial, sans-serif;
+      }
+
+      table {
+        width: 100%;
+        border-collapse: collapse;
+      }
+
+      td {
+        font-size: 14px;
+        line-height: 20px;
+        border: 1px solid #999999;
+        padding: 2px 4px;
+      }
+    </style>
+  </head>
+  <body>
+    <h1>Schedule Grid</h1>
+    <p>This table has overlapping rowspan chains across multiple columns that form a single connected group with no legal page break point.</p>
+    <table>
+      <tbody>
+        <tr>
+          <td rowspan="3">Block A (rows 1-3)</td>
+          <td>Session 1</td>
+          <td>Room 101</td>
+        </tr>
+        <tr>
+          <td rowspan="3">Block B (rows 2-4)</td>
+          <td>Room 102</td>
+        </tr>
+        <tr>
+          <td>Room 103</td>
+        </tr>
+        <tr>
+          <td rowspan="3">Block C (rows 4-6)</td>
+          <td>Room 104</td>
+        </tr>
+        <tr>
+          <td>Room 105</td>
+        </tr>
+        <tr>
+          <td>Room 106</td>
+        </tr>
+      </tbody>
+    </table>
+  </body>
+</html>

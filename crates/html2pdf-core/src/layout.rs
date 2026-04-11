@@ -3,9 +3,9 @@ use scraper::{node::Node, ElementRef, Html, Selector};
 
 use crate::{
     style, AlignContent, AlignItems, BorderCollapseMode, BreakInside, Color, ComputedStyle,
-    DisplayMode, FlexDirection, FlexWrapMode, JustifyContent, LayoutDocument, LayoutNode,
-    LayoutNodeKind, LayoutViewport, PageBreak, PositionMode, PreparedDocument, PreparedImage,
-    StyleDeclaration, StyleModel,
+    DisplayMode, FlexDirection, FlexWrapMode, GridAutoFlow, GridLine, GridTrackSize,
+    JustifyContent, LayoutDocument, LayoutNode, LayoutNodeKind, LayoutViewport, PageBreak,
+    PositionMode, PreparedDocument, PreparedImage, StyleDeclaration, StyleModel,
 };
 
 #[derive(Debug, Clone)]
@@ -87,6 +87,14 @@ struct TableCellDescriptor {
     rowspan: usize,
 }
 
+#[derive(Debug, Clone, Copy)]
+struct AbsoluteContainingBlock {
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+}
+
 pub fn build_layout_document(
     html: &str,
     prepared: &PreparedDocument,
@@ -95,6 +103,12 @@ pub fn build_layout_document(
     let document = Html::parse_document(html);
     let root_element = find_layout_root(&document);
     let root_style = default_style_for_tag(root_element.value().name(), None);
+    let absolute_containing_block = AbsoluteContainingBlock {
+        x: viewport.margin,
+        y: viewport.margin,
+        width: viewport.content_width(),
+        height: viewport.content_height(),
+    };
     let (root, outer_height) = layout_element(
         root_element,
         prepared,
@@ -104,6 +118,8 @@ pub fn build_layout_document(
         viewport.margin,
         viewport.content_width(),
         &root_style,
+        absolute_containing_block,
+        false,
     );
 
     LayoutDocument {
@@ -130,8 +146,24 @@ fn layout_element(
     y: f32,
     available_width: f32,
     inherited_style: &ComputedStyle,
+    inherited_absolute_containing_block: AbsoluteContainingBlock,
+    inherited_has_positioned_ancestor: bool,
 ) -> (LayoutNode, f32) {
     let style = compute_style(node, style_model, inherited_style);
+    if style.display == DisplayMode::Grid {
+        return layout_grid_element_with_style(
+            node,
+            prepared,
+            style_model,
+            viewport,
+            x,
+            y,
+            available_width,
+            style,
+            inherited_absolute_containing_block,
+            inherited_has_positioned_ancestor,
+        );
+    }
     if style.display == DisplayMode::Flex {
         return layout_flex_element_with_style(
             node,
@@ -142,6 +174,8 @@ fn layout_element(
             y,
             available_width,
             style,
+            inherited_absolute_containing_block,
+            inherited_has_positioned_ancestor,
         );
     }
     let border_x = x + style.margin_left;
@@ -150,6 +184,36 @@ fn layout_element(
     let content_x = border_x + style.padding_left;
     let content_y = border_y + style.padding_top;
     let content_width = (border_width - style.padding_left - style.padding_right).max(0.0);
+    let current_has_positioned_ancestor = if style.position == PositionMode::Static {
+        inherited_has_positioned_ancestor
+    } else {
+        true
+    };
+    let current_absolute_containing_block = if current_has_positioned_ancestor {
+        if style.position == PositionMode::Static {
+            inherited_absolute_containing_block
+        } else {
+            AbsoluteContainingBlock {
+                x: content_x,
+                y: content_y,
+                width: content_width,
+                height: style
+                    .specified_height
+                    .unwrap_or(0.0)
+                    .max(viewport.content_height()),
+            }
+        }
+    } else {
+        AbsoluteContainingBlock {
+            x: content_x,
+            y: content_y,
+            width: content_width,
+            height: style
+                .specified_height
+                .unwrap_or(0.0)
+                .max(viewport.content_height()),
+        }
+    };
     let mut cursor_y = content_y;
     let mut children = Vec::new();
     let mut positioned_children = Vec::new();
@@ -202,7 +266,7 @@ fn layout_element(
                             &mut inline_fragments,
                         );
                     }
-                    DisplayMode::Block | DisplayMode::Flex => {
+                    DisplayMode::Block | DisplayMode::Flex | DisplayMode::Grid => {
                         flush_inline_fragments(
                             &mut inline_fragments,
                             content_x,
@@ -221,6 +285,8 @@ fn layout_element(
                             cursor_y,
                             content_width,
                             &style,
+                            current_absolute_containing_block,
+                            current_has_positioned_ancestor,
                         );
                         let (child_node, outer_height) = reposition_for_pagination(
                             child_element,
@@ -234,6 +300,8 @@ fn layout_element(
                             &child_style,
                             child_node,
                             outer_height,
+                            current_absolute_containing_block,
+                            current_has_positioned_ancestor,
                         );
                         cursor_y += outer_height;
                         children.push(child_node);
@@ -259,16 +327,37 @@ fn layout_element(
         .specified_height
         .unwrap_or(flow_content_height)
         .max(flow_content_height);
+    let positioned_anchor = if current_has_positioned_ancestor {
+        AbsoluteContainingBlock {
+            x: current_absolute_containing_block.x,
+            y: current_absolute_containing_block.y,
+            width: current_absolute_containing_block.width,
+            height: if style.position == PositionMode::Static {
+                current_absolute_containing_block.height
+            } else {
+                content_height
+            },
+        }
+    } else {
+        AbsoluteContainingBlock {
+            x: content_x,
+            y: content_y,
+            width: content_width,
+            height: content_height,
+        }
+    };
     children.extend(layout_positioned_children(
         &positioned_children,
         prepared,
         style_model,
         viewport,
         &style,
-        content_x,
-        content_y,
-        content_width,
-        content_height,
+        positioned_anchor.x,
+        positioned_anchor.y,
+        positioned_anchor.width,
+        positioned_anchor.height,
+        current_absolute_containing_block,
+        current_has_positioned_ancestor,
     ));
     let border_height = style.padding_top + content_height + style.padding_bottom;
     let outer_height = style.margin_top + border_height + style.margin_bottom;
@@ -281,6 +370,7 @@ fn layout_element(
             repeat_at_page_end: false,
             text: None,
             asset_url: None,
+            table_cell_rowspan: 1,
             x: border_x,
             y: border_y,
             width: border_width,
@@ -301,6 +391,8 @@ fn layout_flex_element_with_style(
     y: f32,
     available_width: f32,
     style: ComputedStyle,
+    inherited_absolute_containing_block: AbsoluteContainingBlock,
+    inherited_has_positioned_ancestor: bool,
 ) -> (LayoutNode, f32) {
     let border_x = x + style.margin_left;
     let border_y = y + style.margin_top;
@@ -308,6 +400,36 @@ fn layout_flex_element_with_style(
     let content_x = border_x + style.padding_left;
     let content_y = border_y + style.padding_top;
     let content_width = (border_width - style.padding_left - style.padding_right).max(0.0);
+    let current_has_positioned_ancestor = if style.position == PositionMode::Static {
+        inherited_has_positioned_ancestor
+    } else {
+        true
+    };
+    let current_absolute_containing_block = if current_has_positioned_ancestor {
+        if style.position == PositionMode::Static {
+            inherited_absolute_containing_block
+        } else {
+            AbsoluteContainingBlock {
+                x: content_x,
+                y: content_y,
+                width: content_width,
+                height: style
+                    .specified_height
+                    .unwrap_or(0.0)
+                    .max(viewport.content_height()),
+            }
+        }
+    } else {
+        AbsoluteContainingBlock {
+            x: content_x,
+            y: content_y,
+            width: content_width,
+            height: style
+                .specified_height
+                .unwrap_or(0.0)
+                .max(viewport.content_height()),
+        }
+    };
     let flex_children = collect_flex_children(node, style_model, &style);
 
     if flex_children.items.is_empty() && flex_children.positioned.is_empty() {
@@ -321,6 +443,7 @@ fn layout_flex_element_with_style(
                 repeat_at_page_end: false,
                 text: None,
                 asset_url: None,
+                table_cell_rowspan: 1,
                 x: border_x,
                 y: border_y,
                 width: border_width,
@@ -342,6 +465,8 @@ fn layout_flex_element_with_style(
             content_y,
             content_width,
             &style,
+            current_absolute_containing_block,
+            current_has_positioned_ancestor,
         ),
         FlexDirection::Column => layout_flex_column(
             &flex_children.items,
@@ -352,6 +477,8 @@ fn layout_flex_element_with_style(
             content_y,
             content_width,
             &style,
+            current_absolute_containing_block,
+            current_has_positioned_ancestor,
         ),
     };
     let flow_content_height = children
@@ -363,16 +490,37 @@ fn layout_flex_element_with_style(
         .specified_height
         .unwrap_or(flow_content_height)
         .max(flow_content_height);
+    let positioned_anchor = if current_has_positioned_ancestor {
+        AbsoluteContainingBlock {
+            x: current_absolute_containing_block.x,
+            y: current_absolute_containing_block.y,
+            width: current_absolute_containing_block.width,
+            height: if style.position == PositionMode::Static {
+                current_absolute_containing_block.height
+            } else {
+                content_height
+            },
+        }
+    } else {
+        AbsoluteContainingBlock {
+            x: content_x,
+            y: content_y,
+            width: content_width,
+            height: content_height,
+        }
+    };
     children.extend(layout_positioned_children(
         &flex_children.positioned,
         prepared,
         style_model,
         viewport,
         &style,
-        content_x,
-        content_y,
-        content_width,
-        content_height,
+        positioned_anchor.x,
+        positioned_anchor.y,
+        positioned_anchor.width,
+        positioned_anchor.height,
+        current_absolute_containing_block,
+        current_has_positioned_ancestor,
     ));
     let border_height = style.padding_top + content_height + style.padding_bottom;
     let outer_height = style.margin_top + border_height + style.margin_bottom;
@@ -385,6 +533,7 @@ fn layout_flex_element_with_style(
             repeat_at_page_end: false,
             text: None,
             asset_url: None,
+            table_cell_rowspan: 1,
             x: border_x,
             y: border_y,
             width: border_width,
@@ -405,6 +554,8 @@ fn layout_flex_row(
     content_y: f32,
     content_width: f32,
     container_style: &ComputedStyle,
+    absolute_containing_block: AbsoluteContainingBlock,
+    has_positioned_ancestor: bool,
 ) -> Vec<LayoutNode> {
     let lines = build_flex_row_lines(specs, content_width, container_style);
     let line_count = lines.len();
@@ -428,6 +579,8 @@ fn layout_flex_row(
                 slot_width,
                 container_style.flex_direction,
                 container_style,
+                absolute_containing_block,
+                has_positioned_ancestor,
             );
             line_height = line_height.max(outer_height);
             nodes.push((node, outer_height));
@@ -491,6 +644,8 @@ fn layout_flex_column(
     content_y: f32,
     content_width: f32,
     container_style: &ComputedStyle,
+    absolute_containing_block: AbsoluteContainingBlock,
+    has_positioned_ancestor: bool,
 ) -> Vec<LayoutNode> {
     let count = specs.len().max(1);
     let gap = container_style.row_gap;
@@ -509,6 +664,8 @@ fn layout_flex_column(
             slot_width,
             FlexDirection::Column,
             container_style,
+            absolute_containing_block,
+            has_positioned_ancestor,
         );
         if let Some(flex_basis) = spec.style.flex_basis {
             let target_outer_height = flex_basis + spec.style.margin_top + spec.style.margin_bottom;
@@ -941,6 +1098,8 @@ fn layout_flex_item(
     available_width: f32,
     flex_direction: FlexDirection,
     inherited_style: &ComputedStyle,
+    absolute_containing_block: AbsoluteContainingBlock,
+    has_positioned_ancestor: bool,
 ) -> (LayoutNode, f32) {
     match &spec.source {
         FlexItemSource::Element(element) => layout_block_child(
@@ -952,6 +1111,8 @@ fn layout_flex_item(
             y,
             available_width,
             inherited_style,
+            absolute_containing_block,
+            has_positioned_ancestor,
         ),
         FlexItemSource::Text(text) => {
             build_text_flex_item(text, &spec.style, x, y, available_width, flex_direction)
@@ -992,6 +1153,7 @@ fn build_text_flex_item(
             repeat_at_page_end: false,
             text: None,
             asset_url: None,
+            table_cell_rowspan: 1,
             x: x + style.margin_left,
             y: y + style.margin_top,
             width,
@@ -1092,6 +1254,8 @@ fn layout_fixed_child(
     style_model: &StyleModel,
     viewport: LayoutViewport,
     inherited_style: &ComputedStyle,
+    absolute_containing_block: AbsoluteContainingBlock,
+    has_positioned_ancestor: bool,
 ) -> LayoutNode {
     let style = compute_style(element, style_model, inherited_style);
     let available_width = resolved_fixed_available_width(&style, viewport);
@@ -1106,6 +1270,8 @@ fn layout_fixed_child(
         y,
         available_width,
         inherited_style,
+        absolute_containing_block,
+        has_positioned_ancestor,
     );
 
     if style.inset_left.is_none() {
@@ -1145,6 +1311,8 @@ fn layout_absolute_child(
     container_y: f32,
     container_width: f32,
     container_height: f32,
+    absolute_containing_block: AbsoluteContainingBlock,
+    has_positioned_ancestor: bool,
 ) -> LayoutNode {
     let style = compute_style(element, style_model, inherited_style);
     let available_width = resolved_absolute_available_width(&style, container_width);
@@ -1159,6 +1327,8 @@ fn layout_absolute_child(
         y,
         available_width,
         inherited_style,
+        absolute_containing_block,
+        has_positioned_ancestor,
     );
 
     if style.inset_left.is_none() {
@@ -1194,14 +1364,22 @@ fn layout_positioned_children(
     container_y: f32,
     container_width: f32,
     container_height: f32,
+    absolute_containing_block: AbsoluteContainingBlock,
+    has_positioned_ancestor: bool,
 ) -> Vec<LayoutNode> {
     let mut nodes = Vec::new();
 
     for positioned_child in positioned_children {
         nodes.push(match positioned_child {
-            PositionedElement::Fixed(element) => {
-                layout_fixed_child(*element, prepared, style_model, viewport, inherited_style)
-            }
+            PositionedElement::Fixed(element) => layout_fixed_child(
+                *element,
+                prepared,
+                style_model,
+                viewport,
+                inherited_style,
+                absolute_containing_block,
+                has_positioned_ancestor,
+            ),
             PositionedElement::Absolute(element) => layout_absolute_child(
                 *element,
                 prepared,
@@ -1212,6 +1390,8 @@ fn layout_positioned_children(
                 container_y,
                 container_width,
                 container_height,
+                absolute_containing_block,
+                has_positioned_ancestor,
             ),
         });
     }
@@ -1231,6 +1411,8 @@ fn reposition_for_pagination(
     child_style: &ComputedStyle,
     child_node: LayoutNode,
     outer_height: f32,
+    absolute_containing_block: AbsoluteContainingBlock,
+    has_positioned_ancestor: bool,
 ) -> (LayoutNode, f32) {
     if !should_keep_together(child_element, child_style, &child_node) {
         return (child_node, outer_height);
@@ -1258,6 +1440,8 @@ fn reposition_for_pagination(
         moved_y,
         content_width,
         inherited_style,
+        absolute_containing_block,
+        has_positioned_ancestor,
     )
 }
 
@@ -1309,6 +1493,8 @@ fn layout_block_child(
     y: f32,
     available_width: f32,
     inherited_style: &ComputedStyle,
+    absolute_containing_block: AbsoluteContainingBlock,
+    has_positioned_ancestor: bool,
 ) -> (LayoutNode, f32) {
     if is_replaced_graphic_element(element.value().name()) {
         layout_graphic_element(
@@ -1320,6 +1506,8 @@ fn layout_block_child(
             y,
             available_width,
             inherited_style,
+            absolute_containing_block,
+            has_positioned_ancestor,
         )
     } else if is_table_element(element.value().name()) {
         layout_table_element(
@@ -1331,6 +1519,8 @@ fn layout_block_child(
             y,
             available_width,
             inherited_style,
+            absolute_containing_block,
+            has_positioned_ancestor,
         )
     } else {
         layout_element(
@@ -1342,6 +1532,8 @@ fn layout_block_child(
             y,
             available_width,
             inherited_style,
+            absolute_containing_block,
+            has_positioned_ancestor,
         )
     }
 }
@@ -1417,7 +1609,7 @@ fn collect_inline_fragments(
                         collect_inline_fragments(child, prepared, style_model, &style, fragments);
                     }
                 }
-                DisplayMode::Block | DisplayMode::Flex => {}
+                DisplayMode::Block | DisplayMode::Flex | DisplayMode::Grid => {}
             }
         }
         _ => {}
@@ -1539,6 +1731,7 @@ fn layout_inline_fragments(
                             repeat_at_page_end: false,
                             text: Some(chunk.clone()),
                             asset_url: None,
+                            table_cell_rowspan: 1,
                             x: line_x,
                             y: line_y,
                             width: chunk_width,
@@ -1583,6 +1776,7 @@ fn layout_inline_fragments(
                     repeat_at_page_end: false,
                     text: None,
                     asset_url: Some(asset_url.clone()),
+                    table_cell_rowspan: 1,
                     x: line_x,
                     y: line_y,
                     width: image_width,
@@ -1616,6 +1810,8 @@ fn layout_graphic_element(
     y: f32,
     available_width: f32,
     inherited_style: &ComputedStyle,
+    _absolute_containing_block: AbsoluteContainingBlock,
+    _has_positioned_ancestor: bool,
 ) -> (LayoutNode, f32) {
     let style = compute_style(element, style_model, inherited_style);
     let border_x = x + style.margin_left;
@@ -1642,6 +1838,7 @@ fn layout_graphic_element(
             repeat_at_page_end: false,
             text: None,
             asset_url,
+            table_cell_rowspan: 1,
             x: border_x + style.padding_left,
             y: border_y + style.padding_top,
             width: image_width,
@@ -1662,6 +1859,8 @@ fn layout_table_element(
     y: f32,
     available_width: f32,
     inherited_style: &ComputedStyle,
+    inherited_absolute_containing_block: AbsoluteContainingBlock,
+    inherited_has_positioned_ancestor: bool,
 ) -> (LayoutNode, f32) {
     let mut style = compute_style(element, style_model, inherited_style);
     let border_x = x + style.margin_left;
@@ -1670,6 +1869,36 @@ fn layout_table_element(
     let content_x = border_x + style.padding_left;
     let content_y = border_y + style.padding_top;
     let content_width = (border_width - style.padding_left - style.padding_right).max(0.0);
+    let current_has_positioned_ancestor = if style.position == PositionMode::Static {
+        inherited_has_positioned_ancestor
+    } else {
+        true
+    };
+    let current_absolute_containing_block = if current_has_positioned_ancestor {
+        if style.position == PositionMode::Static {
+            inherited_absolute_containing_block
+        } else {
+            AbsoluteContainingBlock {
+                x: content_x,
+                y: content_y,
+                width: content_width,
+                height: style
+                    .specified_height
+                    .unwrap_or(0.0)
+                    .max(viewport.content_height()),
+            }
+        }
+    } else {
+        AbsoluteContainingBlock {
+            x: content_x,
+            y: content_y,
+            width: content_width,
+            height: style
+                .specified_height
+                .unwrap_or(0.0)
+                .max(viewport.content_height()),
+        }
+    };
     let rows = collect_table_rows(element);
     let placements = build_table_cell_placements(&rows);
     let column_count = placements
@@ -1722,6 +1951,8 @@ fn layout_table_element(
             0.0,
             cell_width,
             row_style,
+            current_absolute_containing_block,
+            current_has_positioned_ancestor,
         );
 
         placed_cells_by_row[placement.row_index].push(TablePlacedCell {
@@ -1846,6 +2077,7 @@ fn layout_table_element(
                 cell.node.height = span_border_height;
             }
             shift_layout_node(&mut cell.node, 0.0, row_content_y);
+            cell.node.table_cell_rowspan = cell.rowspan;
             cell_nodes.push(cell.node);
         }
 
@@ -1856,6 +2088,7 @@ fn layout_table_element(
             repeat_at_page_end: row.repeat_at_page_end,
             text: None,
             asset_url: None,
+            table_cell_rowspan: 1,
             x: row_border_x,
             y: row_border_y,
             width: row_border_width,
@@ -1879,6 +2112,7 @@ fn layout_table_element(
             repeat_at_page_end: false,
             text: None,
             asset_url: None,
+            table_cell_rowspan: 1,
             x: border_x,
             y: border_y,
             width: border_width,
@@ -2319,12 +2553,26 @@ fn build_rowspan_group_ends(
     row_count: usize,
 ) -> Vec<usize> {
     let mut group_ends = (0..row_count).map(|index| index + 1).collect::<Vec<_>>();
+    let mut active_span_ends = Vec::<usize>::new();
 
     for (row_index, row) in placed_cells_by_row.iter().enumerate() {
+        active_span_ends.retain(|end| *end > row_index);
+        let mut row_group_end = active_span_ends
+            .iter()
+            .copied()
+            .max()
+            .unwrap_or(row_index + 1)
+            .max(row_index + 1);
+
         for cell in row {
-            group_ends[row_index] =
-                group_ends[row_index].max((row_index + cell.rowspan).min(row_count));
+            let span_end = (row_index + cell.rowspan).min(row_count);
+            row_group_end = row_group_end.max(span_end);
+            if span_end > row_index + 1 {
+                active_span_ends.push(span_end);
+            }
         }
+
+        group_ends[row_index] = row_group_end;
     }
 
     group_ends
@@ -2837,6 +3085,7 @@ fn apply_declarations(
                     "block" => DisplayMode::Block,
                     "inline" => DisplayMode::Inline,
                     "flex" | "inline-flex" => DisplayMode::Flex,
+                    "grid" | "inline-grid" => DisplayMode::Grid,
                     "none" => DisplayMode::None,
                     _ => style.display,
                 };
@@ -3147,6 +3396,45 @@ fn apply_declarations(
                 inherited_style.font_size,
                 &mut style.padding_left,
             ),
+            "grid-template-columns" => {
+                style.grid_template_columns =
+                    parse_grid_track_list(&declaration.value, inherited_style.font_size);
+            }
+            "grid-template-rows" => {
+                style.grid_template_rows =
+                    parse_grid_track_list(&declaration.value, inherited_style.font_size);
+            }
+            "grid-auto-flow" => {
+                style.grid_auto_flow = match declaration.value.trim().to_ascii_lowercase().as_str()
+                {
+                    "column" => GridAutoFlow::Column,
+                    _ => GridAutoFlow::Row,
+                };
+            }
+            "grid-column-start" => {
+                style.grid_column_start = parse_grid_line(&declaration.value);
+            }
+            "grid-column-end" => {
+                style.grid_column_end = parse_grid_line(&declaration.value);
+            }
+            "grid-row-start" => {
+                style.grid_row_start = parse_grid_line(&declaration.value);
+            }
+            "grid-row-end" => {
+                style.grid_row_end = parse_grid_line(&declaration.value);
+            }
+            "grid-column" => {
+                let (start, end) =
+                    parse_grid_line_shorthand(&declaration.value);
+                style.grid_column_start = start;
+                style.grid_column_end = end;
+            }
+            "grid-row" => {
+                let (start, end) =
+                    parse_grid_line_shorthand(&declaration.value);
+                style.grid_row_start = start;
+                style.grid_row_end = end;
+            }
             _ => {}
         }
     }
@@ -3226,6 +3514,13 @@ fn default_style_for_tag(tag: &str, inherited_style: Option<&ComputedStyle>) -> 
         padding_right: 0.0,
         padding_bottom: 0.0,
         padding_left: 0.0,
+        grid_template_columns: Vec::new(),
+        grid_template_rows: Vec::new(),
+        grid_auto_flow: GridAutoFlow::Row,
+        grid_column_start: GridLine::Auto,
+        grid_column_end: GridLine::Auto,
+        grid_row_start: GridLine::Auto,
+        grid_row_end: GridLine::Auto,
     }
 }
 
@@ -4101,4 +4396,662 @@ fn resolved_absolute_available_width(style: &ComputedStyle, container_width: f32
     let inset_left = style.inset_left.unwrap_or(0.0);
     let inset_right = style.inset_right.unwrap_or(0.0);
     (container_width - inset_left - inset_right).max(0.0) + style.margin_left + style.margin_right
+}
+
+// ---------------------------------------------------------------------------
+// Grid layout
+// ---------------------------------------------------------------------------
+
+struct GridItemSpec<'a> {
+    element: ElementRef<'a>,
+    style: ComputedStyle,
+}
+
+fn layout_grid_element_with_style(
+    node: ElementRef<'_>,
+    prepared: &PreparedDocument,
+    style_model: &StyleModel,
+    viewport: LayoutViewport,
+    x: f32,
+    y: f32,
+    available_width: f32,
+    style: ComputedStyle,
+    inherited_absolute_containing_block: AbsoluteContainingBlock,
+    inherited_has_positioned_ancestor: bool,
+) -> (LayoutNode, f32) {
+    let border_x = x + style.margin_left;
+    let border_y = y + style.margin_top;
+    let border_width = resolved_border_width(&style, available_width);
+    let content_x = border_x + style.padding_left;
+    let content_y = border_y + style.padding_top;
+    let content_width = (border_width - style.padding_left - style.padding_right).max(0.0);
+    let current_has_positioned_ancestor = if style.position == PositionMode::Static {
+        inherited_has_positioned_ancestor
+    } else {
+        true
+    };
+    let current_absolute_containing_block = if current_has_positioned_ancestor {
+        if style.position == PositionMode::Static {
+            inherited_absolute_containing_block
+        } else {
+            AbsoluteContainingBlock {
+                x: content_x,
+                y: content_y,
+                width: content_width,
+                height: style
+                    .specified_height
+                    .unwrap_or(0.0)
+                    .max(viewport.content_height()),
+            }
+        }
+    } else {
+        AbsoluteContainingBlock {
+            x: content_x,
+            y: content_y,
+            width: content_width,
+            height: style
+                .specified_height
+                .unwrap_or(0.0)
+                .max(viewport.content_height()),
+        }
+    };
+
+    // Collect grid items (skip text, filter positioned).
+    let mut items = Vec::new();
+    let mut positioned = Vec::new();
+    for child in node.children() {
+        if let Some(element) = ElementRef::wrap(child) {
+            let child_style = compute_style(element, style_model, &style);
+            if child_style.display == DisplayMode::None {
+                continue;
+            }
+            if child_style.position == PositionMode::Fixed {
+                positioned.push(PositionedElement::Fixed(element));
+                continue;
+            }
+            if child_style.position == PositionMode::Absolute {
+                positioned.push(PositionedElement::Absolute(element));
+                continue;
+            }
+            items.push(GridItemSpec {
+                element,
+                style: child_style,
+            });
+        }
+    }
+
+    if items.is_empty() && positioned.is_empty() {
+        let border_height = style.padding_top + style.padding_bottom;
+        let outer_height = style.margin_top + border_height + style.margin_bottom;
+        return (
+            apply_relative_position_offset(LayoutNode {
+                kind: LayoutNodeKind::Block,
+                name: node.value().name().to_string(),
+                repeat_on_page_break: false,
+                repeat_at_page_end: false,
+                text: None,
+                asset_url: None,
+                table_cell_rowspan: 1,
+                x: border_x,
+                y: border_y,
+                width: border_width,
+                height: border_height,
+                style,
+                children: Vec::new(),
+            }),
+            outer_height,
+        );
+    }
+
+    // Resolve grid tracks.
+    let column_count = resolve_grid_column_count(&style.grid_template_columns, &items);
+    let column_widths =
+        resolve_grid_track_sizes(&style.grid_template_columns, content_width, column_count, style.column_gap);
+
+    // Place items into grid cells.
+    let placements = place_grid_items(&items, column_count, &style);
+
+    // Determine row count from placements.
+    let row_count = placements
+        .iter()
+        .map(|p| p.row_end)
+        .max()
+        .unwrap_or(1);
+
+    // Layout each item in its cell, collecting row heights.
+    let mut row_heights = vec![0.0f32; row_count];
+    let mut children = Vec::new();
+
+    for (item_index, placement) in placements.iter().enumerate() {
+        let item = &items[item_index];
+        let col_start = placement.col_start;
+        let col_end = placement.col_end.min(column_count);
+        let cell_x = content_x
+            + column_widths[..col_start].iter().sum::<f32>()
+            + style.column_gap * col_start as f32;
+        let cell_width: f32 = column_widths[col_start..col_end].iter().sum::<f32>()
+            + style.column_gap * (col_end - col_start).saturating_sub(1) as f32;
+
+        let (child_node, outer_height) = layout_block_child(
+            item.element,
+            prepared,
+            style_model,
+            viewport,
+            cell_x,
+            0.0, // y-position computed later
+            cell_width,
+            &style,
+            current_absolute_containing_block,
+            current_has_positioned_ancestor,
+        );
+
+        // Distribute height across spanned rows.
+        let row_start = placement.row_start;
+        let row_end = placement.row_end;
+        let span_count = row_end - row_start;
+        if span_count == 1 {
+            row_heights[row_start] = row_heights[row_start].max(outer_height);
+        } else {
+            let current_total: f32 = row_heights[row_start..row_end].iter().sum();
+            if current_total < outer_height {
+                row_heights[row_end - 1] += outer_height - current_total;
+            }
+        }
+
+        children.push((child_node, placement.clone()));
+    }
+
+    // Resolve explicit row heights from grid-template-rows.
+    let resolved_row_heights = resolve_grid_row_heights(
+        &style.grid_template_rows,
+        &row_heights,
+        row_count,
+        style.specified_height,
+        style.row_gap,
+    );
+
+    // Compute row y-offsets and position children.
+    let mut row_offsets = Vec::with_capacity(row_count);
+    let mut cursor_y = content_y;
+    for (i, &rh) in resolved_row_heights.iter().enumerate() {
+        row_offsets.push(cursor_y);
+        cursor_y += rh;
+        if i + 1 < row_count {
+            cursor_y += style.row_gap;
+        }
+    }
+
+    let mut positioned_children = Vec::new();
+    for (mut child_node, placement) in children {
+        let cell_y = row_offsets[placement.row_start];
+        let delta_y = cell_y - child_node.y;
+        shift_layout_node(&mut child_node, 0.0, delta_y);
+        positioned_children.push(child_node);
+    }
+
+    let flow_content_height = (cursor_y - content_y).max(0.0);
+    let content_height = style
+        .specified_height
+        .unwrap_or(flow_content_height)
+        .max(flow_content_height);
+    let positioned_anchor = if current_has_positioned_ancestor {
+        AbsoluteContainingBlock {
+            x: current_absolute_containing_block.x,
+            y: current_absolute_containing_block.y,
+            width: current_absolute_containing_block.width,
+            height: if style.position == PositionMode::Static {
+                current_absolute_containing_block.height
+            } else {
+                content_height
+            },
+        }
+    } else {
+        AbsoluteContainingBlock {
+            x: content_x,
+            y: content_y,
+            width: content_width,
+            height: content_height,
+        }
+    };
+    positioned_children.extend(layout_positioned_children(
+        &positioned,
+        prepared,
+        style_model,
+        viewport,
+        &style,
+        positioned_anchor.x,
+        positioned_anchor.y,
+        positioned_anchor.width,
+        positioned_anchor.height,
+        current_absolute_containing_block,
+        current_has_positioned_ancestor,
+    ));
+
+    let border_height = style.padding_top + content_height + style.padding_bottom;
+    let outer_height = style.margin_top + border_height + style.margin_bottom;
+
+    (
+        apply_relative_position_offset(LayoutNode {
+            kind: LayoutNodeKind::Block,
+            name: node.value().name().to_string(),
+            repeat_on_page_break: false,
+            repeat_at_page_end: false,
+            text: None,
+            asset_url: None,
+            table_cell_rowspan: 1,
+            x: border_x,
+            y: border_y,
+            width: border_width,
+            height: border_height,
+            style,
+            children: positioned_children,
+        }),
+        outer_height,
+    )
+}
+
+#[derive(Debug, Clone)]
+struct GridPlacement {
+    col_start: usize,
+    col_end: usize,
+    row_start: usize,
+    row_end: usize,
+}
+
+fn resolve_grid_column_count(
+    template: &[GridTrackSize],
+    items: &[GridItemSpec<'_>],
+) -> usize {
+    if !template.is_empty() {
+        return template.len();
+    }
+    // Default: single column if no template, or infer from item count.
+    items.len().max(1)
+}
+
+fn resolve_grid_track_sizes(
+    template: &[GridTrackSize],
+    available: f32,
+    count: usize,
+    gap: f32,
+) -> Vec<f32> {
+    if count == 0 {
+        return Vec::new();
+    }
+
+    let total_gap = gap * count.saturating_sub(1) as f32;
+    let available_for_tracks = (available - total_gap).max(0.0);
+
+    if template.is_empty() {
+        let share = available_for_tracks / count as f32;
+        return vec![share; count];
+    }
+
+    let mut sizes = Vec::with_capacity(count);
+    let mut fixed_total = 0.0f32;
+    let mut fr_total = 0.0f32;
+
+    for (i, track) in template.iter().enumerate() {
+        if i >= count {
+            break;
+        }
+        match track {
+            GridTrackSize::Fixed(px) => {
+                sizes.push(*px);
+                fixed_total += *px;
+            }
+            GridTrackSize::Fraction(fr) => {
+                sizes.push(*fr); // Placeholder, resolved below.
+                fr_total += *fr;
+            }
+            GridTrackSize::Auto => {
+                sizes.push(0.0); // Placeholder.
+            }
+        }
+    }
+
+    // Fill remaining columns with auto.
+    while sizes.len() < count {
+        sizes.push(0.0);
+    }
+
+    let remaining = (available_for_tracks - fixed_total).max(0.0);
+    let auto_count = template
+        .iter()
+        .take(count)
+        .filter(|t| matches!(t, GridTrackSize::Auto))
+        .count()
+        + (count.saturating_sub(template.len()));
+
+    // Distribute remaining space to fr units first, then auto.
+    if fr_total > 0.0 {
+        let fr_unit = remaining / fr_total;
+        for (i, track) in template.iter().enumerate().take(count) {
+            if let GridTrackSize::Fraction(fr) = track {
+                sizes[i] = fr_unit * fr;
+            }
+        }
+        // Auto tracks get zero if fr consumed all space.
+    } else if auto_count > 0 {
+        let auto_share = remaining / auto_count as f32;
+        for (i, track) in template.iter().enumerate().take(count) {
+            if matches!(track, GridTrackSize::Auto) {
+                sizes[i] = auto_share;
+            }
+        }
+        for i in template.len()..count {
+            sizes[i] = auto_share;
+        }
+    }
+
+    sizes
+}
+
+fn resolve_grid_row_heights(
+    template: &[GridTrackSize],
+    content_heights: &[f32],
+    row_count: usize,
+    specified_height: Option<f32>,
+    gap: f32,
+) -> Vec<f32> {
+    let mut heights = content_heights.to_vec();
+    while heights.len() < row_count {
+        heights.push(0.0);
+    }
+
+    // Apply explicit row sizes from template.
+    for (i, track) in template.iter().enumerate() {
+        if i >= row_count {
+            break;
+        }
+        if let GridTrackSize::Fixed(px) = track {
+            heights[i] = heights[i].max(*px);
+        }
+    }
+
+    // If specified height, distribute remaining space to fr rows.
+    if let Some(target_height) = specified_height {
+        let total_gap = gap * row_count.saturating_sub(1) as f32;
+        let current_total: f32 = heights.iter().sum::<f32>() + total_gap;
+        let remaining = (target_height - current_total).max(0.0);
+        let fr_total: f32 = template
+            .iter()
+            .take(row_count)
+            .filter_map(|t| {
+                if let GridTrackSize::Fraction(fr) = t {
+                    Some(*fr)
+                } else {
+                    None
+                }
+            })
+            .sum();
+        if fr_total > 0.0 && remaining > 0.0 {
+            let fr_unit = remaining / fr_total;
+            for (i, track) in template.iter().enumerate().take(row_count) {
+                if let GridTrackSize::Fraction(fr) = track {
+                    heights[i] += fr_unit * fr;
+                }
+            }
+        }
+    }
+
+    heights
+}
+
+fn place_grid_items(
+    items: &[GridItemSpec<'_>],
+    column_count: usize,
+    container_style: &ComputedStyle,
+) -> Vec<GridPlacement> {
+    let mut placements = Vec::with_capacity(items.len());
+    // Grid occupancy: grid[row][col] = true if occupied.
+    let mut grid: Vec<Vec<bool>> = Vec::new();
+
+    let auto_flow_row = container_style.grid_auto_flow == GridAutoFlow::Row;
+    let mut auto_cursor_row = 0usize;
+    let mut auto_cursor_col = 0usize;
+
+    for item in items {
+        let col_start = match item.style.grid_column_start {
+            GridLine::Line(n) => Some((n - 1).max(0) as usize),
+            GridLine::Auto => None,
+        };
+        let col_end = match item.style.grid_column_end {
+            GridLine::Line(n) => Some((n - 1).max(0) as usize),
+            GridLine::Auto => None,
+        };
+        let row_start = match item.style.grid_row_start {
+            GridLine::Line(n) => Some((n - 1).max(0) as usize),
+            GridLine::Auto => None,
+        };
+        let row_end = match item.style.grid_row_end {
+            GridLine::Line(n) => Some((n - 1).max(0) as usize),
+            GridLine::Auto => None,
+        };
+
+        let col_span = match (col_start, col_end) {
+            (Some(s), Some(e)) if e > s => e - s,
+            _ => 1,
+        };
+        let row_span = match (row_start, row_end) {
+            (Some(s), Some(e)) if e > s => e - s,
+            _ => 1,
+        };
+
+        if let (Some(cs), Some(rs)) = (col_start, row_start) {
+            // Explicit placement.
+            let ce = cs + col_span;
+            let re = rs + row_span;
+            ensure_grid_rows(&mut grid, re, column_count);
+            mark_grid_cells(&mut grid, rs, re, cs, ce);
+            placements.push(GridPlacement {
+                col_start: cs,
+                col_end: ce,
+                row_start: rs,
+                row_end: re,
+            });
+        } else {
+            // Auto-placement.
+            let cs = col_start.unwrap_or_else(|| {
+                if auto_flow_row {
+                    auto_cursor_col
+                } else {
+                    auto_cursor_row
+                }
+            });
+            let rs = row_start.unwrap_or_else(|| {
+                if auto_flow_row {
+                    auto_cursor_row
+                } else {
+                    auto_cursor_col
+                }
+            });
+
+            // Find next available slot.
+            let (found_row, found_col) =
+                find_next_available_slot(&grid, rs, cs, row_span, col_span, column_count);
+            let re = found_row + row_span;
+            let ce = (found_col + col_span).min(column_count);
+            ensure_grid_rows(&mut grid, re, column_count);
+            mark_grid_cells(&mut grid, found_row, re, found_col, ce);
+            placements.push(GridPlacement {
+                col_start: found_col,
+                col_end: ce,
+                row_start: found_row,
+                row_end: re,
+            });
+
+            // Advance auto cursor.
+            if auto_flow_row {
+                auto_cursor_col = ce;
+                if auto_cursor_col >= column_count {
+                    auto_cursor_col = 0;
+                    auto_cursor_row = found_row + 1;
+                } else {
+                    auto_cursor_row = found_row;
+                }
+            } else {
+                auto_cursor_row = re;
+                auto_cursor_col = found_col;
+            }
+        }
+    }
+
+    placements
+}
+
+fn ensure_grid_rows(grid: &mut Vec<Vec<bool>>, row_count: usize, col_count: usize) {
+    while grid.len() < row_count {
+        grid.push(vec![false; col_count]);
+    }
+}
+
+fn mark_grid_cells(
+    grid: &mut [Vec<bool>],
+    row_start: usize,
+    row_end: usize,
+    col_start: usize,
+    col_end: usize,
+) {
+    for row in grid.iter_mut().take(row_end).skip(row_start) {
+        for col in col_start..col_end.min(row.len()) {
+            row[col] = true;
+        }
+    }
+}
+
+fn find_next_available_slot(
+    grid: &[Vec<bool>],
+    start_row: usize,
+    start_col: usize,
+    row_span: usize,
+    col_span: usize,
+    column_count: usize,
+) -> (usize, usize) {
+    let mut row = start_row;
+    let mut col = start_col;
+
+    loop {
+        if col + col_span > column_count {
+            col = 0;
+            row += 1;
+            continue;
+        }
+
+        let mut fits = true;
+        'check: for r in row..row + row_span {
+            for c in col..col + col_span {
+                if r < grid.len() && c < grid[r].len() && grid[r][c] {
+                    fits = false;
+                    break 'check;
+                }
+            }
+        }
+
+        if fits {
+            return (row, col);
+        }
+
+        col += 1;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Grid CSS parsing helpers
+// ---------------------------------------------------------------------------
+
+fn parse_grid_track_list(value: &str, base_font_size: f32) -> Vec<GridTrackSize> {
+    let normalized = value.trim();
+    if normalized.is_empty() || normalized.eq_ignore_ascii_case("none") {
+        return Vec::new();
+    }
+
+    let mut tracks = Vec::new();
+    let mut cursor = 0usize;
+    let bytes = normalized.as_bytes();
+
+    while cursor < bytes.len() {
+        // Skip whitespace.
+        while cursor < bytes.len() && bytes[cursor].is_ascii_whitespace() {
+            cursor += 1;
+        }
+        if cursor >= bytes.len() {
+            break;
+        }
+
+        // Check for repeat().
+        if normalized[cursor..].to_ascii_lowercase().starts_with("repeat(") {
+            if let Some((repeat_tracks, next)) =
+                parse_grid_repeat(&normalized[cursor..], base_font_size)
+            {
+                tracks.extend(repeat_tracks);
+                cursor += next;
+                continue;
+            }
+        }
+
+        // Read one token.
+        let token_start = cursor;
+        while cursor < bytes.len() && !bytes[cursor].is_ascii_whitespace() {
+            cursor += 1;
+        }
+        let token = &normalized[token_start..cursor];
+        if let Some(track) = parse_single_grid_track(token, base_font_size) {
+            tracks.push(track);
+        }
+    }
+
+    tracks
+}
+
+fn parse_single_grid_track(token: &str, base_font_size: f32) -> Option<GridTrackSize> {
+    let lowered = token.trim().to_ascii_lowercase();
+    if lowered == "auto" {
+        return Some(GridTrackSize::Auto);
+    }
+    if let Some(fr) = lowered.strip_suffix("fr") {
+        if let Ok(value) = fr.trim().parse::<f32>() {
+            if value >= 0.0 {
+                return Some(GridTrackSize::Fraction(value));
+            }
+        }
+        return None;
+    }
+    parse_length(token, base_font_size).map(|px| GridTrackSize::Fixed(px.max(0.0)))
+}
+
+fn parse_grid_repeat(value: &str, base_font_size: f32) -> Option<(Vec<GridTrackSize>, usize)> {
+    let open = value.find('(')?;
+    let close = value.rfind(')')?;
+    if close <= open + 1 {
+        return None;
+    }
+    let inner = &value[open + 1..close];
+    let comma = inner.find(',')?;
+    let count_str = inner[..comma].trim();
+    let track_str = inner[comma + 1..].trim();
+
+    let count = count_str.parse::<usize>().ok().filter(|&c| c > 0 && c <= 100)?;
+    let track = parse_single_grid_track(track_str, base_font_size)?;
+
+    Some((vec![track; count], close + 1))
+}
+
+fn parse_grid_line(value: &str) -> GridLine {
+    let trimmed = value.trim();
+    if trimmed.eq_ignore_ascii_case("auto") || trimmed.is_empty() {
+        return GridLine::Auto;
+    }
+    if let Ok(n) = trimmed.parse::<i32>() {
+        return GridLine::Line(n);
+    }
+    GridLine::Auto
+}
+
+fn parse_grid_line_shorthand(value: &str) -> (GridLine, GridLine) {
+    if let Some((start, end)) = value.split_once('/') {
+        (parse_grid_line(start), parse_grid_line(end))
+    } else {
+        (parse_grid_line(value), GridLine::Auto)
+    }
 }

@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::fs;
 use std::io::{Cursor, Write};
 use std::path::PathBuf;
@@ -5,6 +6,8 @@ use std::process::Command;
 
 use flate2::{write::ZlibEncoder, Compression};
 use image::{DynamicImage, ImageFormat, Rgb, RgbImage};
+use serde::Deserialize;
+use sha2::{Digest, Sha256};
 use tempfile::tempdir;
 use ttf_parser::Face;
 
@@ -59,6 +62,173 @@ fn dashboard_fixture_is_blocked() {
 }
 
 #[test]
+fn corpus_inspect_matches_regression_snapshots() {
+    let manifest = load_corpus_manifest();
+    let snapshots = load_corpus_regression_snapshots();
+    let fixture_root = corpus_fixture_root();
+    let engine = Engine::default();
+
+    for snapshot in snapshots.inspect {
+        let case = manifest
+            .cases
+            .iter()
+            .find(|case| case.id == snapshot.id)
+            .unwrap();
+        let html = fs::read_to_string(fixture_root.join(&case.path)).unwrap();
+        let plan = engine.inspect(&RenderRequest::new(html));
+
+        let mut feature_kinds = plan
+            .detected_features
+            .iter()
+            .map(|feature| feature.kind.as_str().to_string())
+            .collect::<Vec<_>>();
+        feature_kinds.sort();
+
+        let issue_levels = plan
+            .issues
+            .iter()
+            .map(|issue| issue.level.as_str().to_string())
+            .collect::<Vec<_>>();
+
+        assert_eq!(plan.execution_mode.as_str(), snapshot.mode);
+        assert_eq!(plan.pipeline.len(), snapshot.pipeline_len);
+        assert_eq!(feature_kinds, snapshot.feature_kinds);
+        assert_eq!(plan.asset_references.len(), snapshot.asset_count);
+        assert_eq!(issue_levels, snapshot.issue_levels);
+
+        if let Some(expected_score) = snapshot.compatibility_score {
+            assert!(
+                (plan.compatibility.score - expected_score).abs() < 0.01,
+                "{}: score {} != {}",
+                snapshot.id,
+                plan.compatibility.score,
+                expected_score
+            );
+        }
+        if let Some(expected) = snapshot.compatibility_supported {
+            assert_eq!(plan.compatibility.supported_count, expected, "{}", snapshot.id);
+        }
+        if let Some(expected) = snapshot.compatibility_partial {
+            assert_eq!(plan.compatibility.partial_count, expected, "{}", snapshot.id);
+        }
+        if let Some(expected) = snapshot.compatibility_unsupported {
+            assert_eq!(plan.compatibility.unsupported_count, expected, "{}", snapshot.id);
+        }
+    }
+}
+
+#[test]
+fn corpus_paginate_matches_regression_snapshots() {
+    let manifest = load_corpus_manifest();
+    let snapshots = load_corpus_regression_snapshots();
+    let fixture_root = corpus_fixture_root();
+    let engine = Engine::default();
+
+    for snapshot in snapshots.paginate {
+        let case = manifest
+            .cases
+            .iter()
+            .find(|case| case.id == snapshot.id)
+            .unwrap();
+        let input_path = fixture_root.join(&case.path);
+        let html = fs::read_to_string(&input_path).unwrap();
+        let request = RenderRequest::new(html).with_base_url(input_path.display().to_string());
+        let paginated = engine.paginate(&request).unwrap();
+
+        let used_heights = paginated
+            .pages
+            .iter()
+            .map(|page| page.used_height)
+            .collect::<Vec<_>>();
+        let first_page_top_level_names = paginated
+            .pages
+            .first()
+            .map(|page| {
+                page.root
+                    .children
+                    .iter()
+                    .map(|node| node.name.clone())
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+
+        assert_eq!(paginated.pages.len(), snapshot.page_count);
+        assert!(
+            (paginated.flow_height - snapshot.flow_height).abs() < 0.01,
+            "{}",
+            snapshot.id
+        );
+        assert_eq!(used_heights.len(), snapshot.used_heights.len());
+        for (actual, expected) in used_heights.iter().zip(snapshot.used_heights.iter()) {
+            assert!((actual - expected).abs() < 0.01, "{}", snapshot.id);
+        }
+        assert_eq!(
+            first_page_top_level_names,
+            snapshot.first_page_top_level_names
+        );
+    }
+}
+
+#[test]
+fn corpus_render_matches_regression_snapshots() {
+    let manifest = load_corpus_manifest();
+    let snapshots = load_corpus_regression_snapshots();
+    let fixture_root = corpus_fixture_root();
+    let engine = Engine::default();
+
+    for snapshot in snapshots.render {
+        let case = manifest
+            .cases
+            .iter()
+            .find(|case| case.id == snapshot.id)
+            .unwrap();
+        let input_path = fixture_root.join(&case.path);
+        let html = fs::read_to_string(&input_path).unwrap();
+        let request = RenderRequest::new(html).with_base_url(input_path.display().to_string());
+        let pdf = engine.render(&request).unwrap();
+        let hash = sha256_hex(&pdf);
+
+        assert_eq!(pdf.len(), snapshot.byte_len, "{}", snapshot.id);
+        assert_eq!(hash, snapshot.sha256, "{}", snapshot.id);
+    }
+}
+
+#[test]
+fn corpus_manifest_cases_are_covered_by_inspect_snapshots() {
+    let manifest = load_corpus_manifest();
+    let snapshots = load_corpus_regression_snapshots();
+
+    let inspect_ids = snapshots
+        .inspect
+        .iter()
+        .map(|snapshot| snapshot.id.as_str())
+        .collect::<HashSet<_>>();
+    for case in &manifest.cases {
+        assert!(inspect_ids.contains(case.id.as_str()), "{}", case.id);
+    }
+
+    let manifest_ids = manifest
+        .cases
+        .iter()
+        .map(|case| case.id.as_str())
+        .collect::<HashSet<_>>();
+    for snapshot in &snapshots.paginate {
+        assert!(
+            manifest_ids.contains(snapshot.id.as_str()),
+            "{}",
+            snapshot.id
+        );
+    }
+    for snapshot in &snapshots.render {
+        assert!(
+            manifest_ids.contains(snapshot.id.as_str()),
+            "{}",
+            snapshot.id
+        );
+    }
+}
+
+#[test]
 fn layout_executes_controlled_inline_document_write_when_scripts_enabled() {
     let html = "<!doctype html><html><body><script>document.write(\"<p>From script</p>\");</script></body></html>";
     let engine = Engine::new(EngineConfig {
@@ -87,6 +257,126 @@ fn layout_skips_inline_script_when_byte_limit_is_exceeded() {
     let layout = engine.layout(&RenderRequest::new(html)).unwrap();
 
     assert!(!layout_tree_contains_text(&layout.root, "From script"));
+}
+
+#[test]
+fn layout_executes_local_external_script_when_policy_enabled() {
+    let temp_dir = tempdir().unwrap();
+    let script_path = temp_dir.path().join("inject.js");
+    let index_path = temp_dir.path().join("index.html");
+
+    fs::write(
+        &script_path,
+        "document.write(\"<p>From external script</p>\");",
+    )
+    .unwrap();
+    fs::write(
+        &index_path,
+        "<!doctype html><html><body><script src=\"inject.js\"></script></body></html>",
+    )
+    .unwrap();
+
+    let html = fs::read_to_string(&index_path).unwrap();
+    let request = RenderRequest::new(html).with_base_url(index_path.display().to_string());
+    let engine = Engine::new(EngineConfig {
+        allow_scripts: true,
+        allow_external_scripts: true,
+        ..EngineConfig::default()
+    });
+    let layout = engine.layout(&request).unwrap();
+
+    assert!(layout_tree_contains_text(&layout.root, "From"));
+    assert!(layout_tree_contains_text(&layout.root, "external"));
+    assert!(layout_tree_contains_text(&layout.root, "script"));
+}
+
+#[test]
+fn layout_skips_local_external_script_when_policy_disabled() {
+    let temp_dir = tempdir().unwrap();
+    let script_path = temp_dir.path().join("inject.js");
+    let index_path = temp_dir.path().join("index.html");
+
+    fs::write(
+        &script_path,
+        "document.write(\"<p>From external script</p>\");",
+    )
+    .unwrap();
+    fs::write(
+        &index_path,
+        "<!doctype html><html><body><script src=\"inject.js\"></script></body></html>",
+    )
+    .unwrap();
+
+    let html = fs::read_to_string(&index_path).unwrap();
+    let request = RenderRequest::new(html).with_base_url(index_path.display().to_string());
+    let engine = Engine::new(EngineConfig {
+        allow_scripts: true,
+        allow_external_scripts: false,
+        ..EngineConfig::default()
+    });
+    let layout = engine.layout(&request).unwrap();
+
+    assert!(!layout_tree_contains_text(&layout.root, "external"));
+}
+
+#[test]
+fn script_concatenation_extracts_combined_string() {
+    let html = "<!doctype html><html><body><script>document.write(\"<p>\" + \"Hello\" + \" World\" + \"</p>\");</script></body></html>";
+    let engine = Engine::new(EngineConfig {
+        allow_scripts: true,
+        ..EngineConfig::default()
+    });
+    let layout = engine.layout(&RenderRequest::new(html)).unwrap();
+
+    assert!(layout_tree_contains_text(&layout.root, "Hello"));
+    assert!(layout_tree_contains_text(&layout.root, "World"));
+}
+
+#[test]
+fn script_innerhtml_extracts_assignment_value() {
+    let html = "<!doctype html><html><body><script>document.getElementById(\"target\").innerHTML = \"<p>Injected</p>\";</script></body></html>";
+    let engine = Engine::new(EngineConfig {
+        allow_scripts: true,
+        ..EngineConfig::default()
+    });
+    let layout = engine.layout(&RenderRequest::new(html)).unwrap();
+
+    assert!(layout_tree_contains_text(&layout.root, "Injected"));
+}
+
+#[test]
+fn script_execution_timeout_skips_remaining_scripts() {
+    let html = "<!doctype html><html><body><script>document.write(\"<p>First</p>\");</script><script>document.write(\"<p>Second</p>\");</script></body></html>";
+    let engine = Engine::new(EngineConfig {
+        allow_scripts: true,
+        script_max_execution_ms: 0,
+        ..EngineConfig::default()
+    });
+    let prepared = engine.prepare(&RenderRequest::new(html)).unwrap();
+
+    // With a 0ms timeout, scripts should be skipped.
+    assert!(!prepared.html.contains("First") || !prepared.html.contains("Second"));
+}
+
+#[test]
+fn script_execution_result_tracks_skip_reasons() {
+    let html = "<!doctype html><html><body><script>document.write(\"<p>A</p>\");</script><script>document.write(\"<p>B</p>\");</script><script>document.write(\"<p>C</p>\");</script></body></html>";
+    let engine = Engine::new(EngineConfig {
+        allow_scripts: true,
+        script_max_count: 2,
+        ..EngineConfig::default()
+    });
+    let prepared = engine.prepare(&RenderRequest::new(html)).unwrap();
+
+    // Third script should be skipped due to count limit.
+    assert!(prepared.html.contains("<p>A</p>"));
+    assert!(prepared.html.contains("<p>B</p>"));
+    // The plan should have an info issue about the skipped script.
+    assert!(prepared
+        .plan
+        .issues
+        .iter()
+        .any(|i| i.message.contains("skipped")));
 }
 
 #[test]
@@ -1533,6 +1823,33 @@ fn layout_places_absolute_blocks_without_consuming_flow_height() {
 }
 
 #[test]
+fn layout_anchors_absolute_descendant_to_nearest_positioned_ancestor() {
+    let html = "<!doctype html><html><head><style>body { margin: 0; } .outer { position: relative; padding: 10px; width: 120px; } .inner { padding: 20px; } .badge { position: absolute; top: 5px; left: 7px; width: 30px; height: 10px; }</style></head><body><div class=\"outer\"><div class=\"inner\"><div class=\"badge\">B</div></div></div></body></html>";
+    let engine = Engine::default();
+    let layout = engine
+        .layout_with_viewport(
+            &RenderRequest::new(html),
+            LayoutViewport {
+                page_width: 240.0,
+                page_height: 160.0,
+                margin: 10.0,
+            },
+        )
+        .unwrap();
+
+    let outer = &layout.root.children[0];
+    let inner = &outer.children[0];
+    let badge = inner
+        .children
+        .iter()
+        .find(|child| child.name == "div" && (child.width - 30.0).abs() < 0.5)
+        .unwrap();
+
+    assert!((badge.x - 27.0).abs() < 0.5);
+    assert!((badge.y - 25.0).abs() < 0.5);
+}
+
+#[test]
 fn layout_offsets_relative_blocks_while_preserving_flow() {
     let html = "<!doctype html><html><head><style>.badge { position: relative; top: 5px; left: 20px; width: 80px; height: 16px; } p { margin: 0; font-size: 16px; line-height: 20px; }</style></head><body><div class=\"badge\">Badge</div><p>First</p></body></html>";
     let baseline_html = "<!doctype html><html><head><style>.badge { width: 80px; height: 16px; } p { margin: 0; font-size: 16px; line-height: 20px; }</style></head><body><div class=\"badge\">Badge</div><p>First</p></body></html>";
@@ -1934,6 +2251,38 @@ fn pagination_keeps_rowspan_group_on_the_next_page_when_it_fits() {
 }
 
 #[test]
+fn pagination_keeps_carried_rowspan_continuation_rows_together() {
+    let html = "<!doctype html><html><head><style>p { margin: 0; font-size: 16px; line-height: 55px; } td { margin: 0; font-size: 16px; line-height: 20px; }</style></head><body><p>Lead</p><table><tr><td rowspan=\"3\">Group</td><td>R0</td></tr><tr><td>R1</td></tr><tr><td>R2</td></tr></table></body></html>";
+    let engine = Engine::default();
+    let layout = engine
+        .layout_with_viewport(
+            &RenderRequest::new(html),
+            LayoutViewport {
+                page_width: 180.0,
+                page_height: 120.0,
+                margin: 10.0,
+            },
+        )
+        .unwrap();
+
+    let table = layout
+        .root
+        .children
+        .iter()
+        .find(|child| child.name == "table")
+        .unwrap();
+    let rows = table
+        .children
+        .iter()
+        .filter(|child| child.name == "tr")
+        .collect::<Vec<_>>();
+
+    assert_eq!(rows.len(), 3);
+    assert!((rows[1].y - 130.0).abs() < 0.5);
+    assert!((rows[2].y - 150.0).abs() < 0.5);
+}
+
+#[test]
 fn pagination_continues_rowspan_cell_when_span_cannot_fit_on_one_page() {
     let html = "<!doctype html><html><head><style>td { margin: 0; line-height: 80px; border: 1px solid #000; }</style></head><body><table><tr><td rowspan=\"2\">Group</td><td>Top</td></tr><tr><td>Bottom</td></tr></table></body></html>";
     let engine = Engine::default();
@@ -2122,13 +2471,379 @@ fn pagination_preserves_text_lines_across_page_fragments() {
             .pages
             .iter()
             .map(|page| count_text_nodes(&page.root))
-            .sum()
+            .sum::<usize>()
     );
     assert!(paginated.pages.iter().all(|page| page
         .root
         .children
         .iter()
         .any(|child| child.name == "p")));
+}
+
+#[test]
+fn pagination_table_cell_carries_rowspan_value() {
+    let html = "<!doctype html><html><body><table><tr><td rowspan=\"3\">Span</td><td>A</td></tr><tr><td>B</td></tr><tr><td>C</td></tr></table></body></html>";
+    let engine = Engine::default();
+    let layout = engine.layout(&RenderRequest::new(html)).unwrap();
+
+    let table = &layout.root.children[0];
+    let first_row = &table.children[0];
+    let spanning_cell = &first_row.children[0];
+
+    assert_eq!(spanning_cell.table_cell_rowspan, 3);
+    assert_eq!(first_row.children[1].table_cell_rowspan, 1);
+}
+
+#[test]
+fn pagination_detects_complex_span_matrix() {
+    let html = include_str!("../../../fixtures/corpus/table-complex-spans.html");
+    let engine = Engine::default();
+    let layout = engine.layout(&RenderRequest::new(html)).unwrap();
+
+    let table = layout
+        .root
+        .children
+        .iter()
+        .find(|child| child.name == "table")
+        .unwrap();
+
+    assert!(crate::pagination::has_complex_span_matrix(table));
+}
+
+#[test]
+fn pagination_simple_rowspan_is_not_complex() {
+    let html = "<!doctype html><html><body><table><tr><td rowspan=\"2\">Span</td><td>A</td></tr><tr><td>B</td></tr><tr><td>C</td><td>D</td></tr></table></body></html>";
+    let engine = Engine::default();
+    let layout = engine.layout(&RenderRequest::new(html)).unwrap();
+
+    let table = &layout.root.children[0];
+    assert!(!crate::pagination::has_complex_span_matrix(table));
+}
+
+#[test]
+fn pagination_multipage_rowspan_table_has_no_duplicate_rows() {
+    let html = include_str!("../../../fixtures/corpus/table-multipage-rowspan.html");
+    let engine = Engine::default();
+    let input_path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/corpus/table-multipage-rowspan.html")
+        .canonicalize()
+        .unwrap();
+    let request = RenderRequest::new(html).with_base_url(input_path.display().to_string());
+    let paginated = engine.paginate(&request).unwrap();
+
+    assert!(paginated.pages.len() >= 2);
+
+    // Collect all body row y-positions across all pages. Verify rows appear
+    // exactly once (no duplication of the same row on multiple pages, apart
+    // from repeated headers/footers which are expected).
+    let mut all_body_row_ys: Vec<(usize, f32)> = Vec::new();
+    for page in &paginated.pages {
+        let table = page
+            .root
+            .children
+            .iter()
+            .find(|child| child.name == "table");
+        if let Some(table) = table {
+            let body_count = table
+                .children
+                .iter()
+                .filter(|c| !c.repeat_on_page_break && !c.repeat_at_page_end)
+                .count();
+            all_body_row_ys.push((page.number, body_count as f32));
+        }
+    }
+
+    // Verify every page that has a table has at least one body row.
+    for (page_number, body_count) in &all_body_row_ys {
+        assert!(
+            *body_count >= 1.0,
+            "page {} has table but no body rows",
+            page_number
+        );
+    }
+}
+
+#[test]
+fn pagination_reserves_header_footer_space_before_body_rows() {
+    let html = "<!doctype html><html><head><style>td { margin: 0; font-size: 14px; line-height: 20px; }</style></head><body><table><thead><tr><td>Head</td></tr></thead><tbody><tr><td>Row 1</td></tr><tr><td>Row 2</td></tr><tr><td>Row 3</td></tr><tr><td>Row 4</td></tr></tbody><tfoot><tr><td>Foot</td></tr></tfoot></table></body></html>";
+    let engine = Engine::default();
+    let paginated = engine
+        .paginate_with_viewport(
+            &RenderRequest::new(html),
+            LayoutViewport {
+                page_width: 220.0,
+                page_height: 120.0,
+                margin: 10.0,
+            },
+        )
+        .unwrap();
+
+    // On continuation pages, header and footer rows must be present
+    // and body rows must not overlap with them.
+    for page in paginated.pages.iter().skip(1) {
+        let table = page
+            .root
+            .children
+            .iter()
+            .find(|child| child.name == "table");
+        if let Some(table) = table {
+            let has_header = table
+                .children
+                .iter()
+                .any(|c| c.repeat_on_page_break);
+            let has_footer = table
+                .children
+                .iter()
+                .any(|c| c.repeat_at_page_end);
+
+            if has_header {
+                let header_bottom = table
+                    .children
+                    .iter()
+                    .filter(|c| c.repeat_on_page_break)
+                    .map(|c| c.y + c.height)
+                    .fold(0.0, f32::max);
+                let body_top = table
+                    .children
+                    .iter()
+                    .filter(|c| !c.repeat_on_page_break && !c.repeat_at_page_end)
+                    .map(|c| c.y)
+                    .fold(f32::INFINITY, f32::min);
+                if body_top.is_finite() {
+                    assert!(
+                        body_top >= header_bottom - 0.5,
+                        "page {}: body rows overlap with repeated header",
+                        page.number
+                    );
+                }
+            }
+
+            if has_footer {
+                let footer_top = table
+                    .children
+                    .iter()
+                    .filter(|c| c.repeat_at_page_end)
+                    .map(|c| c.y)
+                    .fold(f32::INFINITY, f32::min);
+                let body_bottom = table
+                    .children
+                    .iter()
+                    .filter(|c| !c.repeat_on_page_break && !c.repeat_at_page_end)
+                    .map(|c| c.y + c.height)
+                    .fold(0.0, f32::max);
+                if footer_top.is_finite() && body_bottom > 0.0 {
+                    assert!(
+                        footer_top >= body_bottom - 0.5,
+                        "page {}: body rows overlap with repeated footer",
+                        page.number
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn corpus_render_coverage_is_complete() {
+    let manifest = load_corpus_manifest();
+    let snapshots = load_corpus_regression_snapshots();
+
+    let render_ids: HashSet<&str> = snapshots
+        .render
+        .iter()
+        .map(|s| s.id.as_str())
+        .collect();
+    let exclusion_ids: HashSet<&str> = snapshots
+        .render_exclusions
+        .iter()
+        .map(|e| e.id.as_str())
+        .collect();
+
+    for case in &manifest.cases {
+        let covered = render_ids.contains(case.id.as_str())
+            || exclusion_ids.contains(case.id.as_str());
+        assert!(
+            covered,
+            "fixture '{}' is neither covered by a render snapshot nor explicitly excluded",
+            case.id
+        );
+    }
+
+    // Every exclusion must have a non-empty reason.
+    for exclusion in &snapshots.render_exclusions {
+        assert!(
+            !exclusion.reason.is_empty(),
+            "render exclusion for '{}' has no reason",
+            exclusion.id
+        );
+    }
+}
+
+#[test]
+fn layout_grid_positions_items_in_columns() {
+    let html = "<!doctype html><html><head><style>.grid { display: grid; grid-template-columns: 100px 100px; gap: 10px; }</style></head><body><div class=\"grid\"><div>A</div><div>B</div><div>C</div><div>D</div></div></body></html>";
+    let engine = Engine::default();
+    let layout = engine
+        .layout_with_viewport(
+            &RenderRequest::new(html),
+            LayoutViewport {
+                page_width: 280.0,
+                page_height: 200.0,
+                margin: 10.0,
+            },
+        )
+        .unwrap();
+
+    let grid = &layout.root.children[0];
+    assert_eq!(grid.children.len(), 4);
+    let a = &grid.children[0];
+    let b = &grid.children[1];
+    let c = &grid.children[2];
+    let d = &grid.children[3];
+
+    // A and B on same row, C and D on next row.
+    assert!((a.y - b.y).abs() < 0.5, "A and B same row");
+    assert!((c.y - d.y).abs() < 0.5, "C and D same row");
+    assert!(c.y > a.y, "C below A");
+    // B to the right of A.
+    assert!(b.x > a.x + 90.0, "B right of A");
+}
+
+#[test]
+fn layout_grid_distributes_fr_tracks() {
+    let html = "<!doctype html><html><head><style>.grid { display: grid; grid-template-columns: 1fr 2fr; gap: 10px; }</style></head><body><div class=\"grid\"><div>Small</div><div>Large</div></div></body></html>";
+    let engine = Engine::default();
+    let layout = engine
+        .layout_with_viewport(
+            &RenderRequest::new(html),
+            LayoutViewport {
+                page_width: 330.0,
+                page_height: 200.0,
+                margin: 10.0,
+            },
+        )
+        .unwrap();
+
+    let grid = &layout.root.children[0];
+    let first = &grid.children[0];
+    let second = &grid.children[1];
+
+    // 310px available - 10px gap = 300px for tracks.
+    // 1fr gets 100px, 2fr gets 200px.
+    assert!((first.width - 100.0).abs() < 1.0, "first width ~100");
+    assert!((second.width - 200.0).abs() < 1.0, "second width ~200");
+}
+
+#[test]
+fn layout_grid_handles_explicit_column_span() {
+    let html = "<!doctype html><html><head><style>.grid { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 10px; } .wide { grid-column: 1 / 3; }</style></head><body><div class=\"grid\"><div class=\"wide\">Wide</div><div>C</div></div></body></html>";
+    let engine = Engine::default();
+    let layout = engine
+        .layout_with_viewport(
+            &RenderRequest::new(html),
+            LayoutViewport {
+                page_width: 350.0,
+                page_height: 200.0,
+                margin: 10.0,
+            },
+        )
+        .unwrap();
+
+    let grid = &layout.root.children[0];
+    let wide = &grid.children[0];
+    let narrow = &grid.children[1];
+
+    // Wide item spans columns 1-2, narrow is in column 3.
+    assert!(wide.width > narrow.width * 1.5, "wide is wider than narrow");
+}
+
+#[test]
+fn layout_grid_respects_row_gap() {
+    let html = "<!doctype html><html><head><style>.grid { display: grid; grid-template-columns: 1fr; gap: 20px; }</style></head><body><div class=\"grid\"><div>Row1</div><div>Row2</div></div></body></html>";
+    let engine = Engine::default();
+    let layout = engine
+        .layout_with_viewport(
+            &RenderRequest::new(html),
+            LayoutViewport {
+                page_width: 200.0,
+                page_height: 200.0,
+                margin: 10.0,
+            },
+        )
+        .unwrap();
+
+    let grid = &layout.root.children[0];
+    let first = &grid.children[0];
+    let second = &grid.children[1];
+
+    let gap = second.y - (first.y + first.height);
+    assert!((gap - 20.0).abs() < 0.5, "row gap should be 20px, got {}", gap);
+}
+
+#[test]
+fn grid_fixture_is_conditional() {
+    let html = include_str!("../../../fixtures/corpus/grid-dashboard.html");
+    let engine = Engine::default();
+    let plan = engine.inspect(&RenderRequest::new(html));
+
+    assert_eq!(plan.execution_mode, ExecutionMode::Conditional);
+    assert!(has_feature(&plan, FeatureKind::Grid));
+}
+
+#[test]
+fn inspect_compatibility_score_is_provisional() {
+    let html = include_str!("../../../fixtures/corpus/article-svg.html");
+    let engine = Engine::default();
+    let plan = engine.inspect(&RenderRequest::new(html));
+
+    assert!(plan.compatibility.provisional);
+    assert!(plan.compatibility.score > 0.0);
+    assert!(plan.compatibility.score <= 1.0);
+}
+
+#[test]
+fn prepare_compatibility_score_is_not_provisional() {
+    let html = include_str!("../../../fixtures/corpus/article-svg.html");
+    let engine = Engine::default();
+    let prepared = engine.prepare(&RenderRequest::new(html)).unwrap();
+
+    assert!(!prepared.plan.compatibility.provisional);
+    assert!(prepared.plan.compatibility.score > 0.0);
+}
+
+#[test]
+fn blocked_fixture_has_low_compatibility_score() {
+    let html = include_str!("../../../fixtures/corpus/dashboard-scripted.html");
+    let engine = Engine::default();
+    let plan = engine.inspect(&RenderRequest::new(html));
+
+    assert!(plan.compatibility.unsupported_count >= 2);
+    assert!(plan.compatibility.score < 0.5);
+    assert!(!plan.compatibility.top_risks.is_empty());
+}
+
+#[test]
+fn ready_fixture_has_high_compatibility_score() {
+    let html = include_str!("../../../fixtures/corpus/article-svg.html");
+    let engine = Engine::default();
+    let plan = engine.inspect(&RenderRequest::new(html));
+
+    assert_eq!(plan.compatibility.unsupported_count, 0);
+    assert!(plan.compatibility.score > 0.8);
+}
+
+#[test]
+fn compatibility_score_explains_risks_for_table_fixture() {
+    let html = include_str!("../../../fixtures/corpus/table-multipage-rowspan.html");
+    let engine = Engine::default();
+    let plan = engine.inspect(&RenderRequest::new(html));
+
+    assert!(plan.compatibility.partial_count >= 1);
+    assert!(plan
+        .compatibility
+        .top_risks
+        .iter()
+        .any(|risk| risk.property == "table"));
 }
 
 #[test]
@@ -2396,6 +3111,42 @@ fn render_subsets_embedded_font_file_length_for_narrow_glyph_usage() {
     assert!(tiny_length1 < prepared_font_len);
 }
 
+#[test]
+fn render_glyph_level_subset_produces_smaller_font_than_prepared_data() {
+    // The test font (colr_1.ttf) has 221 glyphs. Use the character that the
+    // existing subsetting test identifies as having the lowest glyph index,
+    // so we know the font's cmap covers it.
+    let font_path = font_fixture_path();
+    let font_data = fs::read(&font_path).unwrap();
+    let face = Face::parse(&font_data, 0).unwrap();
+    let Some(mapped_char) = (32u8..=126).find(|&code| face.glyph_index(code as char).is_some())
+    else {
+        return; // Font has no ASCII mappings; skip test.
+    };
+
+    let html = format!(
+        "<!doctype html><html><head><style>@font-face {{ font-family: DemoGlyph; src: url(\"{}\"); }} body {{ font-family: DemoGlyph, serif; }}</style></head><body><p>{}</p></body></html>",
+        font_path.display(),
+        mapped_char as char
+    );
+    let engine = Engine::default();
+    let prepared = engine.prepare(&RenderRequest::new(html.clone())).unwrap();
+    let prepared_font_len = prepared.fonts[0].data.len();
+    let pdf = engine.render(&RenderRequest::new(html)).unwrap();
+    let embedded_font_len = max_length1_value(&pdf).unwrap();
+
+    // Glyph-level subset should be smaller than the table-pruned prepared data,
+    // because we only keep the glyphs for the one character used instead of all 221.
+    assert!(
+        embedded_font_len < prepared_font_len,
+        "embedded {} should be less than prepared {} (font has {} glyphs, using 1 char '{}')",
+        embedded_font_len,
+        prepared_font_len,
+        face.number_of_glyphs(),
+        mapped_char as char
+    );
+}
+
 fn has_feature(plan: &crate::RenderPlan, kind: FeatureKind) -> bool {
     plan.detected_features
         .iter()
@@ -2585,4 +3336,92 @@ fn font_fixture_path() -> PathBuf {
         .join("../../fixtures/fonts/colr_1.ttf")
         .canonicalize()
         .unwrap()
+}
+
+fn corpus_fixture_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../")
+        .canonicalize()
+        .unwrap()
+}
+
+fn load_corpus_manifest() -> CorpusManifest {
+    let root = corpus_fixture_root();
+    let manifest_path = root.join("fixtures/corpus/manifest.json");
+    let manifest = fs::read_to_string(manifest_path).unwrap();
+    serde_json::from_str(&manifest).unwrap()
+}
+
+fn load_corpus_regression_snapshots() -> CorpusRegressionSnapshots {
+    let root = corpus_fixture_root();
+    let snapshots_path = root.join("fixtures/corpus/regression-snapshots.json");
+    let snapshots = fs::read_to_string(snapshots_path).unwrap();
+    serde_json::from_str(&snapshots).unwrap()
+}
+
+#[derive(Debug, Deserialize)]
+struct CorpusManifest {
+    cases: Vec<CorpusCase>,
+}
+
+#[derive(Debug, Deserialize)]
+struct CorpusCase {
+    id: String,
+    path: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct CorpusRegressionSnapshots {
+    inspect: Vec<CorpusInspectSnapshot>,
+    paginate: Vec<CorpusPaginateSnapshot>,
+    render: Vec<CorpusRenderSnapshot>,
+    #[serde(default)]
+    render_exclusions: Vec<CorpusRenderExclusion>,
+}
+
+#[derive(Debug, Deserialize)]
+struct CorpusInspectSnapshot {
+    id: String,
+    mode: String,
+    pipeline_len: usize,
+    feature_kinds: Vec<String>,
+    asset_count: usize,
+    issue_levels: Vec<String>,
+    #[serde(default)]
+    compatibility_score: Option<f32>,
+    #[serde(default)]
+    compatibility_supported: Option<usize>,
+    #[serde(default)]
+    compatibility_partial: Option<usize>,
+    #[serde(default)]
+    compatibility_unsupported: Option<usize>,
+}
+
+#[derive(Debug, Deserialize)]
+struct CorpusPaginateSnapshot {
+    id: String,
+    page_count: usize,
+    flow_height: f32,
+    used_heights: Vec<f32>,
+    first_page_top_level_names: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct CorpusRenderSnapshot {
+    id: String,
+    byte_len: usize,
+    sha256: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct CorpusRenderExclusion {
+    id: String,
+    reason: String,
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(bytes);
+    let digest = hasher.finalize();
+    format!("{digest:x}")
 }

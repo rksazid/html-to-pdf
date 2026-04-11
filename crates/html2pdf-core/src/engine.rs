@@ -33,14 +33,17 @@ impl Engine {
     pub fn prepare(&self, request: &RenderRequest) -> Result<PreparedDocument> {
         let inspected_analysis = analysis::analyze_html(&request.html);
         let plan = pipeline::build_plan_from_analysis(request, &self.config, &inspected_analysis);
-        let prepared_html = if self.config.allow_scripts {
-            script::execute_controlled_scripts(
+        let (prepared_html, script_result) = if self.config.allow_scripts {
+            script::execute_controlled_scripts_with_result(
                 &request.html,
+                request.base_url.as_deref(),
+                self.config.allow_external_scripts,
                 self.config.script_max_count,
                 self.config.script_max_total_bytes,
+                self.config.script_max_execution_ms,
             )
         } else {
-            request.html.clone()
+            (request.html.clone(), Default::default())
         };
         let prepared_analysis = analysis::analyze_html(&prepared_html);
         resolver::prepare_document(
@@ -49,6 +52,7 @@ impl Engine {
             prepared_html,
             prepared_analysis,
             plan,
+            script_result,
         )
     }
 

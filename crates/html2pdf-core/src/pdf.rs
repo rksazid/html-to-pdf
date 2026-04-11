@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::io::Write as _;
 
@@ -57,10 +57,16 @@ struct FontObjectIds {
     file_id: Option<usize>,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct EmbeddedFontSubset {
     first_char: u8,
     last_char: u8,
+    /// Sorted list of original glyph IDs to keep (always includes glyph 0).
+    glyph_ids: Vec<u16>,
+    /// Map from original glyph ID to new sequential glyph ID.
+    old_to_new: HashMap<u16, u16>,
+    /// Map from character code (byte) to new glyph ID, for cmap rebuilding.
+    char_to_new_glyph: HashMap<u8, u16>,
 }
 
 #[derive(Debug, Clone)]
@@ -150,7 +156,7 @@ pub fn render_pdf_document(
         };
         font_object_ids.insert(*font_ref, ids);
     }
-    let embedded_font_subsets = collect_embedded_font_subsets(&page_paints);
+    let embedded_font_subsets = collect_embedded_font_subsets(&page_paints, fonts);
 
     let mut used_images = Vec::new();
     let mut image_object_ids = HashMap::new();
@@ -231,14 +237,16 @@ pub fn render_pdf_document(
             PdfFontRef::Embedded(index) => {
                 let prepared_font = &fonts[*index];
                 let ids = font_object_ids.get(font_ref).unwrap();
-                let subset =
-                    embedded_font_subsets
-                        .get(index)
-                        .copied()
-                        .unwrap_or(EmbeddedFontSubset {
-                            first_char: 32,
-                            last_char: 32,
-                        });
+                let default_subset = EmbeddedFontSubset {
+                    first_char: 32,
+                    last_char: 32,
+                    glyph_ids: vec![0],
+                    old_to_new: HashMap::new(),
+                    char_to_new_glyph: HashMap::new(),
+                };
+                let subset = embedded_font_subsets
+                    .get(index)
+                    .unwrap_or(&default_subset);
                 objects.push(build_embedded_font_object(prepared_font, ids, subset));
                 objects.push(build_font_descriptor_object(prepared_font, ids));
                 objects.push(build_font_file_object(prepared_font, subset));
@@ -484,7 +492,7 @@ fn build_page_stream(
 fn build_embedded_font_object(
     font: &PreparedFont,
     ids: &FontObjectIds,
-    subset: EmbeddedFontSubset,
+    subset: &EmbeddedFontSubset,
 ) -> Vec<u8> {
     let start_index = subset.first_char.saturating_sub(32) as usize;
     let end_index = subset.last_char.saturating_sub(32) as usize;
@@ -549,7 +557,7 @@ fn build_font_descriptor_object(font: &PreparedFont, ids: &FontObjectIds) -> Vec
     .into_bytes()
 }
 
-fn build_font_file_object(font: &PreparedFont, subset: EmbeddedFontSubset) -> Vec<u8> {
+fn build_font_file_object(font: &PreparedFont, subset: &EmbeddedFontSubset) -> Vec<u8> {
     let data = subset_embedded_font_data(font, subset).unwrap_or_else(|| font.data.clone());
     let mut object = format!(
         "<< /Length {} /Length1 {} >>\nstream\n",
@@ -562,30 +570,24 @@ fn build_font_file_object(font: &PreparedFont, subset: EmbeddedFontSubset) -> Ve
     object
 }
 
-fn subset_embedded_font_data(font: &PreparedFont, subset: EmbeddedFontSubset) -> Option<Vec<u8>> {
-    let face = Face::parse(&font.data, 0).ok()?;
-    let mut max_glyph_index = 0usize;
-    let mut found_any = false;
-
-    for code in subset.first_char..=subset.last_char {
-        if let Some(glyph) = face.glyph_index(code as char) {
-            found_any = true;
-            max_glyph_index = max_glyph_index.max(glyph.0 as usize);
-        }
-    }
-
-    if !found_any {
+fn subset_embedded_font_data(font: &PreparedFont, subset: &EmbeddedFontSubset) -> Option<Vec<u8>> {
+    if subset.glyph_ids.len() <= 1 {
         return None;
     }
 
-    subset_sfnt_by_max_glyph(&font.data, max_glyph_index + 1).ok()
+    subset_sfnt_by_glyph_ids(&font.data, &subset.glyph_ids, &subset.old_to_new, &subset.char_to_new_glyph).ok()
 }
 
-fn subset_sfnt_by_max_glyph(
+/// Subset a TrueType font to contain only the specified glyph IDs, remapping
+/// glyph IDs to sequential values. Rebuilds glyf, loca, hmtx, cmap, and maxp
+/// tables.
+fn subset_sfnt_by_glyph_ids(
     data: &[u8],
-    keep_glyph_count: usize,
+    keep_glyphs: &[u16],
+    old_to_new: &HashMap<u16, u16>,
+    char_to_new_glyph: &HashMap<u8, u16>,
 ) -> std::result::Result<Vec<u8>, ()> {
-    if data.len() < 12 {
+    if data.len() < 12 || keep_glyphs.is_empty() {
         return Err(());
     }
 
@@ -616,52 +618,398 @@ fn subset_sfnt_by_max_glyph(
         });
     }
 
-    let glyf_index = tables
-        .iter()
-        .position(|table| table.tag == TAG_GLYF)
-        .ok_or(())?;
-    let loca_index = tables
-        .iter()
-        .position(|table| table.tag == TAG_LOCA)
-        .ok_or(())?;
-    let head_index = tables
-        .iter()
-        .position(|table| table.tag == TAG_HEAD)
-        .ok_or(())?;
+    let glyf_index = tables.iter().position(|t| t.tag == TAG_GLYF).ok_or(())?;
+    let loca_index = tables.iter().position(|t| t.tag == TAG_LOCA).ok_or(())?;
+    let head_index = tables.iter().position(|t| t.tag == TAG_HEAD).ok_or(())?;
 
-    let loca_data = &tables[loca_index].data;
-    let glyf_data = &tables[glyf_index].data;
     let head_data = &tables[head_index].data;
     let index_to_loc_format = read_i16_be(head_data, 50).ok_or(())?;
-
-    let loca_offsets = parse_loca_offsets(loca_data, index_to_loc_format)?;
+    let loca_offsets = parse_loca_offsets(&tables[loca_index].data, index_to_loc_format)?;
     if loca_offsets.len() < 2 {
         return Err(());
     }
 
-    let glyph_count = loca_offsets.len() - 1;
-    if keep_glyph_count >= glyph_count {
+    let glyf_data = &tables[glyf_index].data;
+    let original_glyph_count = loca_offsets.len() - 1;
+    let new_glyph_count = keep_glyphs.len();
+
+    if new_glyph_count >= original_glyph_count {
         return Ok(data.to_vec());
     }
 
-    let glyf_end = *loca_offsets.get(keep_glyph_count).ok_or(())? as usize;
-    if glyf_end > glyf_data.len() {
-        return Err(());
+    // Build new glyf table with only kept glyphs, remapping composite references.
+    let mut new_glyf = Vec::new();
+    let mut new_loca_offsets = Vec::with_capacity(new_glyph_count + 1);
+
+    for &old_glyph_id in keep_glyphs {
+        new_loca_offsets.push(new_glyf.len() as u32);
+        let gid = old_glyph_id as usize;
+        if gid >= original_glyph_count {
+            continue;
+        }
+
+        let start = loca_offsets[gid] as usize;
+        let end = loca_offsets[gid + 1] as usize;
+        if start >= end || start >= glyf_data.len() || end > glyf_data.len() {
+            // Empty glyph (e.g., space) — just add no data, the loca entries
+            // will be equal indicating a zero-length glyph.
+            continue;
+        }
+
+        let mut glyph_bytes = glyf_data[start..end].to_vec();
+
+        // If this is a composite glyph, remap component glyph ID references.
+        if glyph_bytes.len() >= 2 {
+            let num_contours = i16::from_be_bytes([glyph_bytes[0], glyph_bytes[1]]);
+            if num_contours < 0 {
+                remap_composite_glyph_refs(&mut glyph_bytes, old_to_new);
+            }
+        }
+
+        new_glyf.extend_from_slice(&glyph_bytes);
+        // Pad to 2-byte boundary for loca short format compatibility.
+        if new_glyf.len() % 2 != 0 {
+            new_glyf.push(0);
+        }
     }
-    if glyf_end == glyf_data.len() {
-        return Ok(data.to_vec());
+    new_loca_offsets.push(new_glyf.len() as u32);
+
+    // Build new loca table.
+    let new_loca = build_loca_from_offsets(&new_loca_offsets, index_to_loc_format)?;
+
+    // Build new hmtx table (only kept glyphs).
+    let hmtx_index = tables.iter().position(|t| t.tag == TAG_HMTX);
+    if let Some(hi) = hmtx_index {
+        let hhea_index = tables.iter().position(|t| t.tag == TAG_HHEA);
+        let num_h_metrics = hhea_index
+            .and_then(|i| read_u16_be(&tables[i].data, 34))
+            .unwrap_or(original_glyph_count as u16) as usize;
+        tables[hi].data = build_subsetted_hmtx(
+            &tables[hi].data,
+            keep_glyphs,
+            num_h_metrics,
+            original_glyph_count,
+        );
+        // Update hhea numberOfHMetrics to new glyph count.
+        if let Some(i) = hhea_index {
+            if tables[i].data.len() >= 36 {
+                let new_count = (new_glyph_count as u16).to_be_bytes();
+                tables[i].data[34] = new_count[0];
+                tables[i].data[35] = new_count[1];
+            }
+        }
     }
 
-    let new_glyf = glyf_data[..glyf_end].to_vec();
-    let new_loca = build_loca_with_cap(&loca_offsets, keep_glyph_count, index_to_loc_format)?;
+    // Build new cmap table mapping ASCII char codes → new glyph IDs.
+    let cmap_index = tables.iter().position(|t| t.tag == TAG_CMAP);
+    if let Some(ci) = cmap_index {
+        tables[ci].data = build_subsetted_cmap(char_to_new_glyph);
+    }
+
+    // Update maxp numGlyphs.
+    let maxp_index = tables.iter().position(|t| t.tag == TAG_MAXP);
+    if let Some(mi) = maxp_index {
+        if tables[mi].data.len() >= 6 {
+            let count_bytes = (new_glyph_count as u16).to_be_bytes();
+            tables[mi].data[4] = count_bytes[0];
+            tables[mi].data[5] = count_bytes[1];
+        }
+    }
+
+    // Update head indexToLocFormat if needed.
+    // Use short format (0) if all offsets fit in u16 after /2.
+    let use_short = new_loca_offsets.iter().all(|&o| o % 2 == 0 && o / 2 <= u16::MAX as u32);
+    let new_loc_format: i16 = if use_short { 0 } else { 1 };
+    if tables[head_index].data.len() >= 52 {
+        let fmt_bytes = new_loc_format.to_be_bytes();
+        tables[head_index].data[50] = fmt_bytes[0];
+        tables[head_index].data[51] = fmt_bytes[1];
+    }
+
+    // Rebuild loca with potentially updated format.
+    let final_loca = if new_loc_format != index_to_loc_format {
+        build_loca_from_offsets(&new_loca_offsets, new_loc_format)?
+    } else {
+        new_loca
+    };
 
     tables[glyf_index].data = new_glyf;
-    tables[loca_index].data = new_loca;
+    tables[loca_index].data = final_loca;
+
     for table in &mut tables {
         table.checksum = sfnt_table_checksum(&table.data);
     }
 
     rebuild_sfnt(flavor, &tables)
+}
+
+/// Collect composite glyph component dependencies from the glyf table.
+fn collect_composite_glyph_deps(font_data: &[u8], needed: &mut HashSet<u16>) {
+    let Ok(_face) = Face::parse(font_data, 0) else {
+        return;
+    };
+
+    // Parse loca/glyf to find composite glyphs among the current needed set.
+    let num_tables = read_u16_be(font_data, 4).unwrap_or(0) as usize;
+    let mut glyf_offset = 0usize;
+    let mut glyf_length = 0usize;
+    let mut loca_offset = 0usize;
+    let mut loca_length = 0usize;
+    let mut head_offset = 0usize;
+
+    for i in 0..num_tables {
+        let entry = 12 + i * 16;
+        let tag = read_u32_be(font_data, entry).unwrap_or(0);
+        let off = read_u32_be(font_data, entry + 8).unwrap_or(0) as usize;
+        let len = read_u32_be(font_data, entry + 12).unwrap_or(0) as usize;
+        match tag {
+            TAG_GLYF => { glyf_offset = off; glyf_length = len; }
+            TAG_LOCA => { loca_offset = off; loca_length = len; }
+            TAG_HEAD => { head_offset = off; }
+            _ => {}
+        }
+    }
+
+    if glyf_length == 0 || loca_length == 0 {
+        return;
+    }
+
+    let index_to_loc_format = read_i16_be(font_data, head_offset + 50).unwrap_or(0);
+    let loca_data = &font_data[loca_offset..loca_offset + loca_length];
+    let Ok(loca_offsets) = parse_loca_offsets(loca_data, index_to_loc_format) else {
+        return;
+    };
+
+    let glyf_data = &font_data[glyf_offset..glyf_offset + glyf_length];
+    let glyph_count = loca_offsets.len().saturating_sub(1);
+
+    // Iteratively expand the set until stable.
+    let mut added = true;
+    while added {
+        added = false;
+        let current: Vec<u16> = needed.iter().copied().collect();
+        for gid in current {
+            let idx = gid as usize;
+            if idx >= glyph_count {
+                continue;
+            }
+            let start = loca_offsets[idx] as usize;
+            let end = loca_offsets[idx + 1] as usize;
+            if start >= end || start >= glyf_data.len() || end > glyf_data.len() {
+                continue;
+            }
+            let glyph_bytes = &glyf_data[start..end];
+            if glyph_bytes.len() < 10 {
+                continue;
+            }
+            let num_contours = i16::from_be_bytes([glyph_bytes[0], glyph_bytes[1]]);
+            if num_contours >= 0 {
+                continue; // Simple glyph, no components.
+            }
+
+            // Parse composite glyph components.
+            let mut cursor = 10; // Skip header (numContours + bbox).
+            loop {
+                if cursor + 4 > glyph_bytes.len() {
+                    break;
+                }
+                let flags = u16::from_be_bytes([glyph_bytes[cursor], glyph_bytes[cursor + 1]]);
+                let component_glyph = u16::from_be_bytes([glyph_bytes[cursor + 2], glyph_bytes[cursor + 3]]);
+
+                if needed.insert(component_glyph) {
+                    added = true;
+                }
+
+                cursor += 4;
+                // Advance past arguments based on flags.
+                let arg_size = if flags & 0x0001 != 0 { 4 } else { 2 }; // ARG_1_AND_2_ARE_WORDS
+                cursor += arg_size;
+                if flags & 0x0008 != 0 { cursor += 2; } // WE_HAVE_A_SCALE
+                else if flags & 0x0040 != 0 { cursor += 4; } // WE_HAVE_AN_X_AND_Y_SCALE
+                else if flags & 0x0080 != 0 { cursor += 8; } // WE_HAVE_A_TWO_BY_TWO
+
+                if flags & 0x0020 == 0 { break; } // MORE_COMPONENTS flag
+            }
+        }
+    }
+}
+
+/// Remap composite glyph component references from old to new glyph IDs.
+fn remap_composite_glyph_refs(glyph_bytes: &mut [u8], old_to_new: &HashMap<u16, u16>) {
+    if glyph_bytes.len() < 10 {
+        return;
+    }
+
+    let mut cursor = 10;
+    loop {
+        if cursor + 4 > glyph_bytes.len() {
+            break;
+        }
+        let flags = u16::from_be_bytes([glyph_bytes[cursor], glyph_bytes[cursor + 1]]);
+        let old_glyph = u16::from_be_bytes([glyph_bytes[cursor + 2], glyph_bytes[cursor + 3]]);
+
+        if let Some(&new_glyph) = old_to_new.get(&old_glyph) {
+            let new_bytes = new_glyph.to_be_bytes();
+            glyph_bytes[cursor + 2] = new_bytes[0];
+            glyph_bytes[cursor + 3] = new_bytes[1];
+        }
+
+        cursor += 4;
+        let arg_size = if flags & 0x0001 != 0 { 4 } else { 2 };
+        cursor += arg_size;
+        if flags & 0x0008 != 0 { cursor += 2; }
+        else if flags & 0x0040 != 0 { cursor += 4; }
+        else if flags & 0x0080 != 0 { cursor += 8; }
+
+        if flags & 0x0020 == 0 { break; }
+    }
+}
+
+/// Build a subsetted hmtx table for the kept glyphs.
+fn build_subsetted_hmtx(
+    hmtx_data: &[u8],
+    keep_glyphs: &[u16],
+    num_h_metrics: usize,
+    _original_glyph_count: usize,
+) -> Vec<u8> {
+    let mut new_hmtx = Vec::new();
+
+    for &old_gid in keep_glyphs {
+        let gid = old_gid as usize;
+        if gid < num_h_metrics {
+            let offset = gid * 4;
+            if offset + 4 <= hmtx_data.len() {
+                new_hmtx.extend_from_slice(&hmtx_data[offset..offset + 4]);
+            } else {
+                new_hmtx.extend_from_slice(&[0, 0, 0, 0]);
+            }
+        } else if num_h_metrics > 0 {
+            // Use last advance width, per-glyph lsb from tail.
+            let last_aw_offset = (num_h_metrics - 1) * 4;
+            let aw = if last_aw_offset + 2 <= hmtx_data.len() {
+                [hmtx_data[last_aw_offset], hmtx_data[last_aw_offset + 1]]
+            } else {
+                [0, 0]
+            };
+            let lsb_base = num_h_metrics * 4;
+            let lsb_index = gid - num_h_metrics;
+            let lsb_offset = lsb_base + lsb_index * 2;
+            let lsb = if lsb_offset + 2 <= hmtx_data.len() {
+                [hmtx_data[lsb_offset], hmtx_data[lsb_offset + 1]]
+            } else {
+                [0, 0]
+            };
+            new_hmtx.extend_from_slice(&[aw[0], aw[1], lsb[0], lsb[1]]);
+        } else {
+            new_hmtx.extend_from_slice(&[0, 0, 0, 0]);
+        }
+    }
+
+    new_hmtx
+}
+
+/// Build a minimal cmap table (format 4) mapping character codes to new glyph IDs.
+fn build_subsetted_cmap(char_to_new_glyph: &HashMap<u8, u16>) -> Vec<u8> {
+    // Build format 4 subtable for platform 3 (Windows), encoding 1 (Unicode BMP).
+    // We map individual character codes from the ASCII range.
+    let mut segments: Vec<(u16, u16, i16)> = Vec::new(); // (start, end, idDelta)
+
+    // Build contiguous segments from the char map.
+    let mut entries: Vec<(u16, u16)> = char_to_new_glyph
+        .iter()
+        .map(|(&code, &glyph)| (code as u16, glyph))
+        .collect();
+    entries.sort();
+
+    let mut i = 0;
+    while i < entries.len() {
+        let seg_start = entries[i].0;
+        let delta_base = entries[i].1 as i32 - entries[i].0 as i32;
+        let mut seg_end = seg_start;
+        let mut j = i + 1;
+        while j < entries.len() {
+            let d = entries[j].1 as i32 - entries[j].0 as i32;
+            if entries[j].0 == seg_end + 1 && d == delta_base {
+                seg_end = entries[j].0;
+                j += 1;
+            } else {
+                break;
+            }
+        }
+        segments.push((seg_start, seg_end, delta_base as i16));
+        i = j;
+    }
+
+    // Add sentinel segment (0xFFFF).
+    segments.push((0xFFFF, 0xFFFF, 1));
+
+    let seg_count = segments.len() as u16;
+    let search_range = {
+        let mut sr = 1u16;
+        while sr * 2 <= seg_count { sr *= 2; }
+        sr * 2
+    };
+    let entry_selector = (search_range / 2).trailing_zeros() as u16;
+    let range_shift = seg_count * 2 - search_range;
+    let subtable_length = 14 + seg_count as usize * 8;
+
+    let mut cmap = Vec::new();
+    // cmap header: version=0, numTables=1
+    cmap.extend_from_slice(&0u16.to_be_bytes());
+    cmap.extend_from_slice(&1u16.to_be_bytes());
+    // encoding record: platform=3, encoding=1, offset=12
+    cmap.extend_from_slice(&3u16.to_be_bytes());
+    cmap.extend_from_slice(&1u16.to_be_bytes());
+    cmap.extend_from_slice(&12u32.to_be_bytes());
+
+    // Format 4 subtable.
+    cmap.extend_from_slice(&4u16.to_be_bytes()); // format
+    cmap.extend_from_slice(&(subtable_length as u16).to_be_bytes()); // length
+    cmap.extend_from_slice(&0u16.to_be_bytes()); // language
+    cmap.extend_from_slice(&(seg_count * 2).to_be_bytes()); // segCountX2
+    cmap.extend_from_slice(&search_range.to_be_bytes());
+    cmap.extend_from_slice(&entry_selector.to_be_bytes());
+    cmap.extend_from_slice(&range_shift.to_be_bytes());
+
+    // endCode array
+    for &(_, end, _) in &segments { cmap.extend_from_slice(&end.to_be_bytes()); }
+    // reservedPad
+    cmap.extend_from_slice(&0u16.to_be_bytes());
+    // startCode array
+    for &(start, _, _) in &segments { cmap.extend_from_slice(&start.to_be_bytes()); }
+    // idDelta array
+    for &(_, _, delta) in &segments { cmap.extend_from_slice(&(delta as u16).to_be_bytes()); }
+    // idRangeOffset array (all zeros — we use delta for all segments)
+    for _ in &segments { cmap.extend_from_slice(&0u16.to_be_bytes()); }
+
+    cmap
+}
+
+/// Build a loca table from a list of glyph offsets.
+fn build_loca_from_offsets(
+    offsets: &[u32],
+    index_to_loc_format: i16,
+) -> std::result::Result<Vec<u8>, ()> {
+    match index_to_loc_format {
+        0 => {
+            let mut bytes = Vec::with_capacity(offsets.len() * 2);
+            for &offset in offsets {
+                if offset % 2 != 0 || offset / 2 > u16::MAX as u32 {
+                    return Err(());
+                }
+                bytes.extend_from_slice(&((offset / 2) as u16).to_be_bytes());
+            }
+            Ok(bytes)
+        }
+        1 => {
+            let mut bytes = Vec::with_capacity(offsets.len() * 4);
+            for &offset in offsets {
+                bytes.extend_from_slice(&offset.to_be_bytes());
+            }
+            Ok(bytes)
+        }
+        _ => Err(()),
+    }
 }
 
 fn parse_loca_offsets(data: &[u8], index_to_loc_format: i16) -> std::result::Result<Vec<u32>, ()> {
@@ -695,47 +1043,6 @@ fn parse_loca_offsets(data: &[u8], index_to_loc_format: i16) -> std::result::Res
                 index += 4;
             }
             Ok(offsets)
-        }
-        _ => Err(()),
-    }
-}
-
-fn build_loca_with_cap(
-    offsets: &[u32],
-    keep_glyph_count: usize,
-    index_to_loc_format: i16,
-) -> std::result::Result<Vec<u8>, ()> {
-    let capped = *offsets.get(keep_glyph_count).ok_or(())?;
-    match index_to_loc_format {
-        0 => {
-            if capped % 2 != 0 {
-                return Err(());
-            }
-            let mut bytes = Vec::with_capacity(offsets.len() * 2);
-            for (index, offset) in offsets.iter().copied().enumerate() {
-                let value = if index <= keep_glyph_count {
-                    offset
-                } else {
-                    capped
-                };
-                if value % 2 != 0 || value / 2 > u16::MAX as u32 {
-                    return Err(());
-                }
-                bytes.extend_from_slice(&((value / 2) as u16).to_be_bytes());
-            }
-            Ok(bytes)
-        }
-        1 => {
-            let mut bytes = Vec::with_capacity(offsets.len() * 4);
-            for (index, offset) in offsets.iter().copied().enumerate() {
-                let value = if index <= keep_glyph_count {
-                    offset
-                } else {
-                    capped
-                };
-                bytes.extend_from_slice(&value.to_be_bytes());
-            }
-            Ok(bytes)
         }
         _ => Err(()),
     }
@@ -830,6 +1137,10 @@ struct SfntTable {
 }
 
 const TAG_HEAD: u32 = 0x6865_6164;
+const TAG_HHEA: u32 = 0x6868_6561;
+const TAG_MAXP: u32 = 0x6d61_7870;
+const TAG_HMTX: u32 = 0x686d_7478;
+const TAG_CMAP: u32 = 0x636d_6170;
 const TAG_LOCA: u32 = 0x6c6f_6361;
 const TAG_GLYF: u32 = 0x676c_7966;
 
@@ -843,8 +1154,9 @@ fn image_name(object_id: usize) -> String {
 
 fn collect_embedded_font_subsets(
     page_paints: &[Vec<PaintOp>],
+    fonts: &[PreparedFont],
 ) -> HashMap<usize, EmbeddedFontSubset> {
-    let mut used = HashMap::<usize, [bool; 95]>::new();
+    let mut used_chars = HashMap::<usize, HashSet<u8>>::new();
 
     for ops in page_paints {
         for op in ops {
@@ -854,24 +1166,66 @@ fn collect_embedded_font_subsets(
             let PdfFontRef::Embedded(index) = run.font_ref else {
                 continue;
             };
-            let entry = used.entry(index).or_insert([false; 95]);
+            let entry = used_chars.entry(index).or_default();
             for byte in pdf_text_bytes(&run.text) {
                 if (32..=126).contains(&byte) {
-                    entry[(byte - 32) as usize] = true;
+                    entry.insert(byte);
                 }
             }
         }
     }
 
     let mut subsets = HashMap::new();
-    for (index, flags) in used {
-        let first = flags.iter().position(|used| *used).unwrap_or(0) as u8 + 32;
-        let last = flags.iter().rposition(|used| *used).unwrap_or(0) as u8 + 32;
+    for (index, chars) in used_chars {
+        if chars.is_empty() {
+            continue;
+        }
+
+        let first_char = *chars.iter().min().unwrap();
+        let last_char = *chars.iter().max().unwrap();
+
+        // Resolve character codes to glyph IDs using ttf_parser.
+        let mut needed_glyphs = HashSet::new();
+        needed_glyphs.insert(0u16); // Always keep .notdef
+        let mut char_to_orig_glyph = HashMap::new();
+
+        if let Ok(face) = Face::parse(&fonts[index].data, 0) {
+            for &code in &chars {
+                if let Some(glyph) = face.glyph_index(code as char) {
+                    needed_glyphs.insert(glyph.0);
+                    char_to_orig_glyph.insert(code, glyph.0);
+                }
+            }
+
+            // Collect composite glyph dependencies.
+            collect_composite_glyph_deps(&fonts[index].data, &mut needed_glyphs);
+        }
+
+        // Sort glyph IDs and build old→new mapping.
+        let mut glyph_ids: Vec<u16> = needed_glyphs.into_iter().collect();
+        glyph_ids.sort();
+
+        let mut old_to_new = HashMap::new();
+        for (new_id, &old_id) in glyph_ids.iter().enumerate() {
+            old_to_new.insert(old_id, new_id as u16);
+        }
+
+        // Build char code → new glyph ID mapping.
+        let mut char_to_new_glyph = HashMap::new();
+        for (&code, &orig_glyph) in &char_to_orig_glyph {
+            if let Some(&new_glyph) = old_to_new.get(&orig_glyph) {
+                char_to_new_glyph.insert(code, new_glyph);
+            }
+        }
+
         subsets.insert(
             index,
             EmbeddedFontSubset {
-                first_char: first,
-                last_char: last.max(first),
+                first_char: first_char,
+                last_char: last_char.max(first_char),
+                glyph_ids,
+                old_to_new,
+                char_to_new_glyph,
             },
         );
     }

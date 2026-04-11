@@ -4,25 +4,71 @@
       "id": "invoice-static",
       "path": "fixtures/corpus/invoice-static.html",
       "expected_mode": "conditional",
-      "must_detect": ["external_css", "print_media"]
+      "must_detect": ["external_css", "print_media"],
+      "fixture_class": "simple_print"
     },
     {
       "id": "article-svg",
       "path": "fixtures/corpus/article-svg.html",
       "expected_mode": "ready",
-      "must_detect": ["svg"]
+      "must_detect": ["svg"],
+      "fixture_class": "simple_print"
     },
     {
       "id": "dashboard-scripted",
       "path": "fixtures/corpus/dashboard-scripted.html",
       "expected_mode": "blocked",
-      "must_detect": ["inline_script", "canvas"]
+      "must_detect": ["inline_script", "canvas"],
+      "fixture_class": "scripted_app"
     },
     {
       "id": "flex-wrap",
       "path": "fixtures/corpus/flex-wrap.html",
       "expected_mode": "ready",
-      "must_detect": ["flexbox"]
+      "must_detect": ["flexbox"],
+      "fixture_class": "flex_sheet"
+    },
+    {
+      "id": "report-fixed-header-table",
+      "path": "fixtures/corpus/report-fixed-header-table.html",
+      "expected_mode": "ready",
+      "must_detect": ["fixed_position", "print_media", "table"],
+      "fixture_class": "tabular_report"
+    },
+    {
+      "id": "summary-flex-sheet",
+      "path": "fixtures/corpus/summary-flex-sheet.html",
+      "expected_mode": "ready",
+      "must_detect": ["flexbox", "table"],
+      "fixture_class": "flex_sheet"
+    },
+    {
+      "id": "table-multipage-rowspan",
+      "path": "fixtures/corpus/table-multipage-rowspan.html",
+      "expected_mode": "ready",
+      "must_detect": ["table"],
+      "fixture_class": "tabular_report"
+    },
+    {
+      "id": "table-complex-spans",
+      "path": "fixtures/corpus/table-complex-spans.html",
+      "expected_mode": "ready",
+      "must_detect": ["table"],
+      "fixture_class": "tabular_report"
+    },
+    {
+      "id": "report-script-inject",
+      "path": "fixtures/corpus/report-script-inject.html",
+      "expected_mode": "blocked",
+      "must_detect": ["inline_script"],
+      "fixture_class": "scripted_app"
+    },
+    {
+      "id": "grid-dashboard",
+      "path": "fixtures/corpus/grid-dashboard.html",
+      "expected_mode": "conditional",
+      "must_detect": ["grid"],
+      "fixture_class": "flex_sheet"
     }
   ]
 }

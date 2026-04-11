@@ -4,21 +4,25 @@
 
 A **browserless HTML-to-PDF rendering engine** written in Rust. Converts HTML documents to PDF without requiring a headless browser (Chrome/Chromium). Targets **print-first, deterministic rendering** for scoped HTML documents — invoices, reports, letters, brochures, documentation — rather than arbitrary web content.
 
-**Status:** v0.1.0, Phase 2 (controlled script execution) in progress with 102 passing tests.  
+**Status:** v0.1.0, Phase 1 complete + table-fragment continuity + compatibility scoring + render fingerprint expansion, with 121 passing tests.  
 **License:** MIT OR Apache-2.0
 
 ## Phase Tracking
 
 This section must be updated after every completed phase.
 
-- **Current phase:** Phase 2 controlled script execution
-- **Latest completed phase:** Controlled inline script execution with explicit count/byte limits and HTML mutation handoff into prepare/layout/render
-- **Current flex scope:** row/column flex layout, wrap, wrapped-row `align-content`, `flex-basis`, row-axis `flex-shrink`, column-axis flex grow/shrink, `align-self`, cross-axis stretch, separate `row-gap`/`column-gap`, distributed `space-around`/`space-evenly` alignment, and basic alignment
+- **Current phase:** Grid layout landed; 131 passing tests
+- **Latest completed phases:**
+  - Phase 1: Honest table-fragment continuity with rowspan group analysis, legal break-point detection, reserved header/footer space, complex span matrix detection, truthful fallback
+  - Phase 2: Per-document compatibility scoring with two-stage evaluation (provisional/final), weighted support levels, ranked risks, fixture-class taxonomy
+  - Phase 3: Render fingerprint coverage expanded to all eligible fixtures with explicit exclusion policy and tighter test contract
+  - Glyph-level font subsetting: selective glyph ID retention with remapping, composite glyph dependency resolution, rebuilt glyf/loca/hmtx/cmap/maxp tables
+  - Controlled script execution: execution timeout, string concatenation in document.write, innerHTML extraction, ScriptExecutionResult tracking with skip reasons, surfaced in planning issues
+  - Grid layout: fixed/fr/auto track sizing, row-major auto-placement, explicit grid-column/grid-row positioning, column/row spanning, gap support, grid-auto-flow
 - **Next phase queue:**
-  1. Broader positioning semantics only when stacking and containing-block behavior can be modeled honestly
-  2. Broader table-fragment continuity only when more complex span splitting can be modeled honestly
-  3. Regression automation for corpus snapshots, pagination expectations, and image-diff checks
-  4. Expand corpus and fidelity checks for print-focused production templates
+  1. Per-fixture policy profiles for script and asset modes
+  2. Controlled script runtime (Phase 3: DOM mutation checkpoints, fetch/timeout policy)
+  3. Quality benchmarking against Chrome output for supported subset
 
 ---
 
@@ -93,7 +97,8 @@ html-to-pdf/
 │
 └── fixtures/
     ├── corpus/
-    │   ├── manifest.json         # Test case definitions (4 cases)
+│   ├── manifest.json         # Test case definitions (6 cases)
+│   ├── regression-snapshots.json # Inspect/paginate regression signatures
     │   ├── invoice-static.html   # Static invoice with tables, external CSS, remote image
     │   ├── article-svg.html      # Article with inline SVG, inline styles
     │   ├── flex-wrap.html        # Wrapped flex layout readiness fixture
@@ -196,7 +201,7 @@ html2pdf-cli render <html> <out.pdf> [base-url]  # Generate PDF
 
 - **Fixture-based** — uses `include_str!` on corpus HTML files
 - **Pipeline-stage tests** — inspect, prepare, layout, paginate, render tested independently
-- **Current count** — 102 passing tests in the full workspace run
+- **Current count** — 110 passing tests in the full workspace run
 - **Assertion patterns** — validates feature detection, asset counts, layout positions, page counts
 - **tempfile** for temporary test directories
 - Run with: `cargo test -p html2pdf-core`

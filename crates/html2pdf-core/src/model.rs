@@ -12,8 +12,10 @@ pub enum AssetPolicy {
 pub struct EngineConfig {
     pub allow_remote_assets: bool,
     pub allow_scripts: bool,
+    pub allow_external_scripts: bool,
     pub script_max_count: usize,
     pub script_max_total_bytes: usize,
+    pub script_max_execution_ms: u64,
     pub local_font_paths: Vec<PathBuf>,
 }
 
@@ -22,11 +24,69 @@ impl Default for EngineConfig {
         Self {
             allow_remote_assets: true,
             allow_scripts: false,
+            allow_external_scripts: false,
             script_max_count: 16,
             script_max_total_bytes: 128 * 1024,
+            script_max_execution_ms: 2000,
             local_font_paths: Vec::new(),
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// Script execution results
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone)]
+pub struct ScriptExecutionResult {
+    pub scripts_found: usize,
+    pub scripts_executed: usize,
+    pub scripts_skipped: usize,
+    pub total_bytes_processed: usize,
+    pub mutations: Vec<ScriptMutation>,
+    pub skip_reasons: Vec<ScriptSkipReason>,
+    pub timed_out: bool,
+}
+
+impl Default for ScriptExecutionResult {
+    fn default() -> Self {
+        Self {
+            scripts_found: 0,
+            scripts_executed: 0,
+            scripts_skipped: 0,
+            total_bytes_processed: 0,
+            mutations: Vec::new(),
+            skip_reasons: Vec::new(),
+            timed_out: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct ScriptMutation {
+    pub kind: ScriptMutationKind,
+    pub injected_html: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScriptMutationKind {
+    DocumentWrite,
+    InnerHtml,
+}
+
+impl ScriptMutationKind {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::DocumentWrite => "document.write",
+            Self::InnerHtml => "innerHTML",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct ScriptSkipReason {
+    pub script_index: usize,
+    pub reason: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -164,6 +224,7 @@ pub enum DisplayMode {
     Block,
     Inline,
     Flex,
+    Grid,
     None,
 }
 
@@ -173,6 +234,7 @@ impl DisplayMode {
             Self::Block => "block",
             Self::Inline => "inline",
             Self::Flex => "flex",
+            Self::Grid => "grid",
             Self::None => "none",
         }
     }
@@ -236,6 +298,25 @@ pub enum AlignContent {
     SpaceBetween,
     SpaceAround,
     SpaceEvenly,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum GridTrackSize {
+    Fixed(f32),
+    Fraction(f32),
+    Auto,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GridAutoFlow {
+    Row,
+    Column,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GridLine {
+    Auto,
+    Line(i32),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -304,6 +385,13 @@ pub struct ComputedStyle {
     pub padding_right: f32,
     pub padding_bottom: f32,
     pub padding_left: f32,
+    pub grid_template_columns: Vec<GridTrackSize>,
+    pub grid_template_rows: Vec<GridTrackSize>,
+    pub grid_auto_flow: GridAutoFlow,
+    pub grid_column_start: GridLine,
+    pub grid_column_end: GridLine,
+    pub grid_row_start: GridLine,
+    pub grid_row_end: GridLine,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -335,6 +423,7 @@ pub struct LayoutNode {
     pub repeat_at_page_end: bool,
     pub text: Option<String>,
     pub asset_url: Option<String>,
+    pub table_cell_rowspan: usize,
     pub x: f32,
     pub y: f32,
     pub width: f32,
@@ -514,6 +603,7 @@ pub struct RenderPlan {
     pub asset_references: Vec<AssetReference>,
     pub issues: Vec<PlanningIssue>,
     pub pipeline: Vec<PipelineStage>,
+    pub compatibility: CompatibilitySummary,
 }
 
 impl RenderPlan {
@@ -521,6 +611,68 @@ impl RenderPlan {
         self.issues
             .iter()
             .any(|issue| issue.level == IssueLevel::Error)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Compatibility scoring
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SupportLevel {
+    Supported,
+    Partial,
+    Unsupported,
+    Ignored,
+}
+
+impl SupportLevel {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Supported => "supported",
+            Self::Partial => "partial",
+            Self::Unsupported => "unsupported",
+            Self::Ignored => "ignored",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct PropertyObservation {
+    pub property: String,
+    pub support: SupportLevel,
+    pub weight: f32,
+}
+
+#[derive(Debug, Clone)]
+pub struct CompatibilityRisk {
+    pub property: String,
+    pub support: SupportLevel,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct CompatibilitySummary {
+    pub score: f32,
+    pub supported_count: usize,
+    pub partial_count: usize,
+    pub unsupported_count: usize,
+    pub ignored_count: usize,
+    pub top_risks: Vec<CompatibilityRisk>,
+    pub provisional: bool,
+}
+
+impl Default for CompatibilitySummary {
+    fn default() -> Self {
+        Self {
+            score: 1.0,
+            supported_count: 0,
+            partial_count: 0,
+            unsupported_count: 0,
+            ignored_count: 0,
+            top_risks: Vec::new(),
+            provisional: true,
+        }
     }
 }
 

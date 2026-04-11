@@ -118,6 +118,35 @@ fn inspect_file(input_path: &str, base_url: Option<&str>) -> Result<ExitCode, St
         }
     }
 
+    println!("compatibility:");
+    println!(
+        "  score: {:.2}{}",
+        plan.compatibility.score,
+        if plan.compatibility.provisional {
+            " (provisional)"
+        } else {
+            ""
+        }
+    );
+    println!(
+        "  supported: {} partial: {} unsupported: {} ignored: {}",
+        plan.compatibility.supported_count,
+        plan.compatibility.partial_count,
+        plan.compatibility.unsupported_count,
+        plan.compatibility.ignored_count
+    );
+    if !plan.compatibility.top_risks.is_empty() {
+        println!("  top risks:");
+        for risk in &plan.compatibility.top_risks {
+            println!(
+                "  - {} [{}]: {}",
+                risk.property,
+                risk.support.as_str(),
+                risk.reason
+            );
+        }
+    }
+
     Ok(ExitCode::SUCCESS)
 }
 

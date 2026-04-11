@@ -1,0 +1,306 @@
+{
+  "inspect": [
+    {
+      "id": "invoice-static",
+      "mode": "ready",
+      "pipeline_len": 10,
+      "feature_kinds": [
+        "external_css",
+        "inline_style",
+        "print_media",
+        "remote_image",
+        "table"
+      ],
+      "asset_count": 2,
+      "issue_levels": [],
+      "compatibility_score": 0.85,
+      "compatibility_supported": 4,
+      "compatibility_partial": 1,
+      "compatibility_unsupported": 0
+    },
+    {
+      "id": "article-svg",
+      "mode": "ready",
+      "pipeline_len": 10,
+      "feature_kinds": [
+        "inline_style",
+        "svg"
+      ],
+      "asset_count": 0,
+      "issue_levels": [],
+      "compatibility_score": 1.0,
+      "compatibility_supported": 2,
+      "compatibility_partial": 0,
+      "compatibility_unsupported": 0
+    },
+    {
+      "id": "flex-wrap",
+      "mode": "ready",
+      "pipeline_len": 10,
+      "feature_kinds": [
+        "flexbox",
+        "inline_style"
+      ],
+      "asset_count": 0,
+      "issue_levels": [],
+      "compatibility_score": 0.76,
+      "compatibility_supported": 1,
+      "compatibility_partial": 1,
+      "compatibility_unsupported": 0
+    },
+    {
+      "id": "dashboard-scripted",
+      "mode": "blocked",
+      "pipeline_len": 11,
+      "feature_kinds": [
+        "canvas",
+        "grid",
+        "inline_script",
+        "inline_style"
+      ],
+      "asset_count": 0,
+      "issue_levels": [
+        "warning",
+        "error",
+        "error"
+      ],
+      "compatibility_score": 0.19,
+      "compatibility_supported": 1,
+      "compatibility_partial": 1,
+      "compatibility_unsupported": 2
+    },
+    {
+      "id": "report-fixed-header-table",
+      "mode": "ready",
+      "pipeline_len": 10,
+      "feature_kinds": [
+        "fixed_position",
+        "inline_style",
+        "print_media",
+        "table"
+      ],
+      "asset_count": 0,
+      "issue_levels": [],
+      "compatibility_score": 0.75,
+      "compatibility_supported": 2,
+      "compatibility_partial": 2,
+      "compatibility_unsupported": 0
+    },
+    {
+      "id": "summary-flex-sheet",
+      "mode": "ready",
+      "pipeline_len": 10,
+      "feature_kinds": [
+        "flexbox",
+        "inline_style",
+        "table"
+      ],
+      "asset_count": 0,
+      "issue_levels": [],
+      "compatibility_score": 0.73,
+      "compatibility_supported": 1,
+      "compatibility_partial": 2,
+      "compatibility_unsupported": 0
+    },
+    {
+      "id": "table-multipage-rowspan",
+      "mode": "ready",
+      "pipeline_len": 10,
+      "feature_kinds": [
+        "inline_style",
+        "table"
+      ],
+      "asset_count": 0,
+      "issue_levels": [],
+      "compatibility_score": 0.74,
+      "compatibility_supported": 1,
+      "compatibility_partial": 1,
+      "compatibility_unsupported": 0
+    },
+    {
+      "id": "table-complex-spans",
+      "mode": "ready",
+      "pipeline_len": 10,
+      "feature_kinds": [
+        "inline_style",
+        "table"
+      ],
+      "asset_count": 0,
+      "issue_levels": [],
+      "compatibility_score": 0.74,
+      "compatibility_supported": 1,
+      "compatibility_partial": 1,
+      "compatibility_unsupported": 0
+    },
+    {
+      "id": "report-script-inject",
+      "mode": "blocked",
+      "pipeline_len": 11,
+      "feature_kinds": [
+        "inline_script",
+        "inline_style"
+      ],
+      "asset_count": 0,
+      "issue_levels": [
+        "error"
+      ],
+      "compatibility_score": 0.09,
+      "compatibility_supported": 1,
+      "compatibility_partial": 0,
+      "compatibility_unsupported": 1
+    },
+    {
+      "id": "grid-dashboard",
+      "mode": "conditional",
+      "pipeline_len": 10,
+      "feature_kinds": [
+        "grid",
+        "inline_style"
+      ],
+      "asset_count": 0,
+      "issue_levels": [
+        "warning"
+      ],
+      "compatibility_score": 0.74,
+      "compatibility_supported": 1,
+      "compatibility_partial": 1,
+      "compatibility_unsupported": 0
+    }
+  ],
+  "paginate": [
+    {
+      "id": "article-svg",
+      "page_count": 1,
+      "flow_height": 117.600006,
+      "used_heights": [
+        117.600006
+      ],
+      "first_page_top_level_names": [
+        "article"
+      ]
+    },
+    {
+      "id": "flex-wrap",
+      "page_count": 1,
+      "flow_height": 35.199997,
+      "used_heights": [
+        27.199997
+      ],
+      "first_page_top_level_names": [
+        "div"
+      ]
+    },
+    {
+      "id": "summary-flex-sheet",
+      "page_count": 2,
+      "flow_height": 1044.8,
+      "used_heights": [
+        614.4,
+        298.80005
+      ],
+      "first_page_top_level_names": [
+        "section"
+      ]
+    },
+    {
+      "id": "table-multipage-rowspan",
+      "page_count": 11,
+      "flow_height": 8096.0,
+      "used_heights": [
+        672.4,
+        746.0,
+        746.0,
+        746.0,
+        746.0,
+        746.0,
+        746.0,
+        746.0,
+        746.0,
+        746.0,
+        746.0
+      ],
+      "first_page_top_level_names": [
+        "h1",
+        "table"
+      ]
+    },
+    {
+      "id": "table-complex-spans",
+      "page_count": 2,
+      "flow_height": 1466.0,
+      "used_heights": [
+        398.0,
+        718.0
+      ],
+      "first_page_top_level_names": [
+        "h1",
+        "p",
+        "table"
+      ]
+    },
+    {
+      "id": "grid-dashboard",
+      "page_count": 1,
+      "flow_height": 295.20007,
+      "used_heights": [
+        295.20007
+      ],
+      "first_page_top_level_names": [
+        "h1",
+        "div",
+        "div"
+      ]
+    }
+  ],
+  "render": [
+    {
+      "id": "article-svg",
+      "byte_len": 30274,
+      "sha256": "a071f7ed90bb172c4cf372818d8345a76b8cfcbebc7901874f0a2a7799b7cebe"
+    },
+    {
+      "id": "flex-wrap",
+      "byte_len": 1362,
+      "sha256": "234a09cda2525b6f9c4cd4d29102c62ab0a177784ced57550c0101a3f4cb9db8"
+    },
+    {
+      "id": "report-fixed-header-table",
+      "byte_len": 36131,
+      "sha256": "6497c9f683bf6e39da8079ff0e81acf9f68154ec77f08e6714ac6db31db7c2d0"
+    },
+    {
+      "id": "summary-flex-sheet",
+      "byte_len": 3863,
+      "sha256": "4e75e15e1d61e492b199e62cdab9a6c76b1a5a41913ab4ab1e83b63d19bc8961"
+    },
+    {
+      "id": "table-multipage-rowspan",
+      "byte_len": 52034,
+      "sha256": "277ada3eb712d520df07f8168d420fac51761d15247c43b4033a157f91424086"
+    },
+    {
+      "id": "table-complex-spans",
+      "byte_len": 8161,
+      "sha256": "8da2862133568d5816bd1799c20c068c13c07db12c172d3792980e7afe0cda85"
+    },
+    {
+      "id": "grid-dashboard",
+      "byte_len": 3103,
+      "sha256": "e5e61e83fc0a07f23053453bb1ef0a6fd6792acdc75c2e0f3d8c63e9e6f72125"
+    }
+  ],
+  "render_exclusions": [
+    {
+      "id": "invoice-static",
+      "reason": "depends on remote CSS and images from cdn.example.com"
+    },
+    {
+      "id": "dashboard-scripted",
+      "reason": "blocked by engine policy (scripts, canvas, grid)"
+    },
+    {
+      "id": "report-script-inject",
+      "reason": "blocked by engine policy (scripts disabled by default)"
+    }
+  ]
+}
